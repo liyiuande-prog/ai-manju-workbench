@@ -1,0 +1,32 @@
+# Local projects, credentials, generated media and job state
+/data/
+/.venv/
+/venv/
+/.runtime/
+/.env
+/.env.*
+!/.env.example
+*api-config*.json
+*credentials*.json
+*.pem
+*.key
+*.pfx
+*.p12
+# Local development and audit artifacts
+/tmp_audit/
+/.upgrade-backups/
+/.codex-audit/
+/.codex/
+/.agents/
+/.aws/
+/archive/
+/production/
+__pycache__/
+*.py[cod]
+*.log
+*.tmp
+*.sqlite*
+*.db
+/node_modules/
+/.DS_Store
+/Thumbs.db
