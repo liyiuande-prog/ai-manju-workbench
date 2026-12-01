@@ -2249,3 +2249,16 @@ input:focus-visible,textarea:focus-visible,select:focus-visible { outline:2px so
 .ai-execution-details time{color:var(--text-muted);margin-right:6px;font-variant-numeric:tabular-nums}
 .ai-execution-details code{color:var(--accent-cyan);margin-left:5px}
 .ai-execution-details small{display:block;color:var(--text-secondary)}
+
+/* Compact queue launcher and sequential task dialog. */
+.sidebar .task-monitor { cursor:pointer; }
+.task-monitor:focus-visible { outline:2px solid #7c3aed; outline-offset:3px; }
+.queue-open-hint { display:block; margin-top:8px; font-size:11px; color:#71617f; }
+.queue-dialog { width:min(640px,calc(100vw - 32px)); max-height:80dvh; overflow:auto; }
+.queue-dialog .task-monitor-body { padding:14px; background:#f5f3fa; color:#554765; border-radius:10px; }
+.queue-dialog .task-monitor-body strong { color:#4f46e5 !important; }
+.queue-dialog .task-monitor-body span { color:#6b4e32 !important; }
+.queue-dialog .queue-upcoming-list { max-height:45dvh; overflow:auto; margin-top:16px; }
+.queue-dialog .queue-item-row { padding:12px; border-bottom:1px solid #e9e5f1; gap:16px; }
+.queue-dialog .queue-item-info { white-space:normal; overflow-wrap:anywhere; }
+@media(max-width:640px) { .sidebar .task-monitor { display:block; margin:4px 0; width:100%; } }

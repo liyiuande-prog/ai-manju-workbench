@@ -105,8 +105,8 @@ class RenderQueue:
                     if cid not in cards:raise ValueError('排队项不属于当前项目')
                     group,card=cards[cid]
                     if group=='videos':
-                        from .director import ensure_compatible
-                        ensure_compatible(card,state.get('items',{}).get(cid))
+                        from .director import ensure_compatible, previous_shot
+                        ensure_compatible(card,state.get('items',{}).get(cid),previous_shot(catalog,card))
                     if group=='videos' and state.get('production'):
                         ep=production.episode(state,card.get('episodeId'))
                         if not state['production'].get('confirmed') or not ep.get('prepared'):raise ValueError('请先完成本集分镜准备')
@@ -195,8 +195,8 @@ class RenderQueue:
         card=cards[row['card_id']];item=state.get('items',{}).get(row['card_id'],{})
         if not item.get('prompt'):item={**item,'prompt':card.get('prompt','')}
         if row['kind']=='video':
-            from .director import ensure_compatible
-            ensure_compatible(card,item)
+            from .director import ensure_compatible, previous_shot
+            ensure_compatible(card,item,previous_shot(catalog,card))
         config = ai_service._read(self.root)
         url=config.get('comfyUrl') or state.get('settings',{}).get('comfyUrl','http://127.0.0.1:8188').rstrip('/')
         payload={'comfyUrl':url,'references':[],'pins':[],'previous':None,'previousFrame':None,'catalog':catalog,'items':state.get('items',{}),'settings':state.get('settings',{}),'cardId':row['card_id']}

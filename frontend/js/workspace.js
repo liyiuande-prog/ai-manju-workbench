@@ -13,6 +13,7 @@
   let deleteProjectId = null;
   const stylePresetsCache = {};
   let stylePreviewTab = "character";
+  let cardTemplateOriginal = null, cardTemplateKey = null, cardTemplateRequest = 0;
   const styleTabLabels = [["character","角色四视图"],["scene","场景空景"],["propMultiView","道具·单件居中"],["propSingleView","道具·多件数量锁"],["video","视频分镜 (H3)"]];
   const page = document.body.dataset.page || "projects";
   const tabs = {project: "overview", storyboard: "videos", projects: "projects"};
@@ -259,6 +260,7 @@
     }
   }
   function updateAddCardTemplateBar(group) {
+    cardTemplateOriginal = null; cardTemplateKey = null; cardTemplateRequest++;
     const bar = document.getElementById("add-card-template-bar");
     if (!bar) return;
     const styleName = engine.data.project.styleName || "3D 半写实国漫";
@@ -273,6 +275,20 @@
   async function fillCardStyleTemplate(templateKey) {
     const form = document.getElementById("add-card-form");
     if (!form) return;
+    const request = ++cardTemplateRequest;
+    const buttons = document.querySelectorAll("[data-fill-style-template]");
+    const updateButtons = () => buttons.forEach(button => {
+      button.dataset.originalLabel ||= button.textContent;
+      const selected = button.dataset.fillStyleTemplate === cardTemplateKey;
+      button.setAttribute("aria-pressed", String(selected));
+      button.textContent = selected ? "取消模板，恢复原内容" : button.dataset.originalLabel;
+    });
+    if (cardTemplateKey === templateKey) {
+      form.elements.prompt.value = cardTemplateOriginal;
+      cardTemplateOriginal = null; cardTemplateKey = null;
+      updateButtons();
+      return;
+    }
     const ratio = engine.state.settings.globalRatio || engine.data.project.defaultRatio || "16:9";
     const styleName = engine.data.project.styleName || "3D 半写实国漫";
     const customNote = engine.data.project.customStyleNote || "";
@@ -280,8 +296,12 @@
       const data = await api(`/api/style-presets?ratio=${encodeURIComponent(ratio)}&style=${encodeURIComponent(styleName)}&note=${encodeURIComponent(customNote)}`);
       const preset = data.active || matchStylePreset(data.presets, styleName);
       const text = preset?.templates?.[templateKey];
+      if (request !== cardTemplateRequest) return;
       if (!text) throw new Error("未找到对应模板");
+      if (cardTemplateOriginal === null) cardTemplateOriginal = form.elements.prompt.value;
+      cardTemplateKey = templateKey;
       form.elements.prompt.value = text;
+      updateButtons();
       form.elements.prompt.focus();
       engine.showToast(`已填入「${preset.name}」通用模板，替换花括号占位说明即可`, "success");
     } catch (error) {

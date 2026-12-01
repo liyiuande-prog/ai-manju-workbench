@@ -193,8 +193,41 @@
   function render() {
     if(!E.hasActiveProject)return `<div class="empty-state"><h3>在项目中使用 Agent</h3><p>打开一个项目，助手就能读取该项目的剧本、素材、分集与任务进度。</p><a class="btn-primary" href="/" data-navigate>打开我的项目</a></div>`;
     const history=E.state.agentHistory||[];
-    return `<header class="project-agent-header"><span class="agent-symbol">✧</span><div><h2>项目 Agent</h2><p>${esc(E.data.project.title)} · ${esc(guidance().label)}</p></div><button type="button" class="btn-ghost-sm" data-open-settings aria-label="配置模型">模型设置</button><button type="button" class="dialog-close" data-agent-dismiss aria-label="收起项目助手">×</button></header><div class="project-agent-thread" aria-label="项目对话与引导">${history.length?guideCard(true):""}${memoryPanel()}${batchPanel()}${!history.length?guideCard():history.slice().reverse().map(h=>`<article class="agent-exchange"><div class="agent-user-message">${esc(h.input || "历史创作任务")}</div><div class="agent-reply"><div class="agent-reply-label">✧ Agent <small>${esc(h.model)}</small></div><div class="agent-answer">${esc(h.content)}</div>${activityMarkup(h.activity)}${activityMarkup(h.executionActivity)}${directorRationale(h.directorAssessment)}${h.directionChecks?.errors||h.directionChecks?.warnings?`<details class="agent-plan"><summary>镜头规则提示 · ${h.directionChecks.errors} 个冲突 / ${h.directionChecks.warnings} 个待检查项</summary>${h.directionChecks.shots.filter(r=>r.findings.some(f=>f.severity!=="info")).map(r=>`<p><strong>${esc(r.code||r.title)}</strong></p>${r.findings.filter(f=>f.severity!=="info").map(f=>`<p>${esc(f.message)}</p>`).join("")}`).join("")}</details>`:""}${h.actions?.length?`<details class="agent-plan" ${h.status==="proposed"?"open":""}><summary>${h.status==="complete"?"已执行":h.status==="undone"?"已撤销":"操作计划"} · ${h.actions.length} 项</summary>${batchProposal(h)}<ol>${h.actions.map((a,i)=>`<li><strong>${esc(names[a.type]||a.type)}</strong>${changePreview(h.preview?.[i])}<details><summary>完整操作内容</summary><pre>${esc(detail(a))}</pre></details></li>`).join("")}</ol></details>${h.status==="proposed"?`<button type="button" class="btn-primary" data-agent-execute="${esc(h.planId)}" ${busy?"disabled":""}>确认执行这 ${h.actions.length} 项操作</button>`:`<p class="agent-execution-status ${h.status==="error"?"form-error":""}" role="status">${esc(h.status==="paused"?"任务已暂停":h.execution?.message || (h.status==="executing"?"正在执行，请稍候…":"操作已保存"))}</p>${["waiting","paused","error","uncertain","executing"].includes(h.status)?`<button type="button" class="btn-secondary" data-studio-open="tasks">任务进度 / 暂停与继续</button>`:""}`}`:""}${undoControls(h)}</div></article>`).join("")}${busy?`<div class="agent-working" role="status"><span class="thinking-dot"></span>${esc(currentActivity?.message||(executing?"正在执行项目操作…":"正在读取项目并规划…"))}</div>`:""}${activityMarkup(currentActivity,{live:busy})}${error?`<p class="form-error agent-error" role="alert">${esc(error)}</p>`:""}</div><form id="project-agent-form" class="project-agent-composer"><p class="agent-selection-label">当前目标：${esc(selectionLabel())}</p><label class="sr-only" for="project-agent-input">发送项目任务</label><textarea id="project-agent-input" rows="3" maxlength="20000" placeholder="${esc(guidance().placeholder)}" ${busy?"disabled":""}>${esc(input)}</textarea><div class="agent-compose-toolbar"><label><span class="sr-only">Agent 模型</span><select id="project-agent-model" ${busy?"disabled":""}><option value="">默认 · ${esc(config?.model||"请配置模型")}</option>${(config?.profiles||[]).map(p=>`<option value="${esc(p.id)}" ${selected===p.id?"selected":""}>${esc(p.name)} · ${esc(p.model)}</option>`).join("")}</select></label><button type="submit" class="btn-primary" ${busy?"disabled":""}>${busy?"处理中…":"发送 ↑"}</button></div><p>当前页面：${esc(guidance().label)} · 建议按钮只填写任务，修改与生成需先确认计划<br><span id="agent-draft-status">${draftSaved?'草稿已保存到本机':'输入后保留本项目草稿'}</span></p></form>`;
+    return `<header class="project-agent-header"><span class="agent-symbol">✧</span><div><h2>项目 Agent</h2><p>${esc(E.data.project.title)} · ${esc(guidance().label)}</p></div><button type="button" class="btn-ghost-sm" data-open-settings aria-label="配置模型">模型设置</button><button type="button" class="dialog-close" data-agent-dismiss aria-label="收起项目助手">×</button></header><div class="project-agent-thread" aria-label="项目对话与引导">${history.length?guideCard(true):""}${memoryPanel()}${batchPanel()}${!history.length?guideCard():history.slice().reverse().map(h=>`<article class="agent-exchange"><div class="agent-user-message">${esc(h.input || "历史创作任务")}</div><div class="agent-reply"><div class="agent-reply-label">✧ Agent <small>${esc(h.model)}</small></div><div class="agent-answer">${esc(h.content)}</div>${activityMarkup(h.activity)}${activityMarkup(h.executionActivity)}${directorRationale(h.directorAssessment)}${h.directionChecks?.errors||h.directionChecks?.warnings?`<details class="agent-plan"><summary>镜头规则提示 · ${h.directionChecks.errors} 个冲突 / ${h.directionChecks.warnings} 个待检查项</summary>${h.directionChecks.shots.filter(r=>r.findings.some(f=>f.severity!=="info")).map(r=>`<p><strong>${esc(r.code||r.title)}</strong></p>${r.findings.filter(f=>f.severity!=="info").map(f=>`<p>${esc(f.message)}</p>`).join("")}`).join("")}</details>`:""}${h.actions?.length?`<details class="agent-plan" ${h.status==="proposed"?"open":""}><summary>${h.status==="complete"?"已执行":h.status==="undone"?"已撤销":"操作计划"} · ${h.actions.length} 项</summary>${batchProposal(h)}<ol>${h.actions.map((a,i)=>`<li><strong>${esc(names[a.type]||a.type)}</strong>${changePreview(h.preview?.[i])}<details><summary>完整操作内容</summary><pre>${esc(detail(a))}</pre></details></li>`).join("")}</ol></details>${h.status==="proposed"?`<button type="button" class="btn-primary" data-agent-execute="${esc(h.planId)}" ${busy?"disabled":""}>确认执行这 ${h.actions.length} 项操作</button>`:`<p class="agent-execution-status ${h.status==="error"?"form-error":""}" role="status">${esc(h.status==="paused"?"任务已暂停":h.execution?.message || (h.status==="executing"?"正在执行，请稍候…":"操作已保存"))}</p>${["waiting","paused","error","uncertain","executing"].includes(h.status)?`<button type="button" class="btn-secondary" data-studio-open="tasks">任务进度 / 暂停与继续</button>`:""}`}`:""}${undoControls(h)}</div></article>`).join("")}<div id="agent-live-progress">${busy?`<div class="agent-working" role="status"><span class="thinking-dot"></span>${esc(currentActivity?.message||(executing?"正在执行项目操作…":"正在读取项目并规划…"))}</div>`:""}${activityMarkup(currentActivity,{live:busy})}</div>${error?`<p class="form-error agent-error" role="alert">${esc(error)}</p>`:""}</div><form id="project-agent-form" class="project-agent-composer"><p class="agent-selection-label">当前目标：${esc(selectionLabel())}</p><label class="sr-only" for="project-agent-input">发送项目任务</label><textarea id="project-agent-input" rows="3" maxlength="20000" placeholder="${esc(guidance().placeholder)}" ${busy?"disabled":""}>${esc(input)}</textarea><div class="agent-compose-toolbar"><label><span class="sr-only">Agent 模型</span><select id="project-agent-model" ${busy?"disabled":""}><option value="">默认 · ${esc(config?.model||"请配置模型")}</option>${(config?.profiles||[]).map(p=>`<option value="${esc(p.id)}" ${selected===p.id?"selected":""}>${esc(p.name)} · ${esc(p.model)}</option>`).join("")}</select></label><button type="submit" class="btn-primary" ${busy?"disabled":""}>${busy?"处理中…":"发送 ↑"}</button></div><p>当前页面：${esc(guidance().label)} · 建议按钮只填写任务，修改与生成需先确认计划<br><span id="agent-draft-status">${draftSaved?'草稿已保存到本机':'输入后保留本项目草稿'}</span></p></form>`;
   }
+  function updateLiveActivity(activity){
+    currentActivity=activity;
+    const host=document.getElementById("agent-live-progress");
+    if(!host)return;
+    const thread=host.closest(".project-agent-thread");
+    const scroll=thread?.scrollTop||0;
+    const atBottom=thread && thread.scrollHeight-scroll-thread.clientHeight<90;
+    let working=host.querySelector(".agent-working");
+    if(!working){working=document.createElement("div");working.className="agent-working";working.setAttribute("role","status");host.prepend(working);}
+    if(working.textContent!==activity.message)working.textContent=activity.message||"正在处理…";
+    const template=document.createElement("template");
+    template.innerHTML=activityMarkup(activity,{live:true});
+    const fresh=template.content.firstElementChild;
+    let details=host.querySelector(".ai-execution-details");
+    if(!details){host.appendChild(fresh);}
+    else {
+      const summary=details.querySelector("summary"),nextSummary=fresh.querySelector("summary");
+      if(summary.textContent!==nextSummary.textContent)summary.textContent=nextSummary.textContent;
+      const list=details.querySelector("ol"),nextList=fresh.querySelector("ol");
+      const listScroll=list.scrollTop,followList=list.scrollHeight-listScroll-list.clientHeight<40;
+      [...nextList.children].forEach((row,index)=>{
+        const old=list.children[index];
+        if(!old)list.appendChild(row);
+        else if(old.innerHTML!==row.innerHTML)old.innerHTML=row.innerHTML;
+      });
+      while(list.children.length>(activity.events||[]).length)list.lastElementChild.remove();
+      list.scrollTop=followList?list.scrollHeight:listScroll;
+      const hint=details.querySelector(".form-hint"),nextHint=fresh.querySelector(".form-hint");
+      if(nextHint){if(hint)hint.textContent=nextHint.textContent;else list.before(nextHint);}else hint?.remove();
+    }
+    if(thread)thread.scrollTop=atBottom?thread.scrollHeight:scroll;
+  }
+  let lastRenderedAgent="";
   function refresh(){
     const el=document.getElementById('project-agent-content');if(!el)return;
     const active=document.activeElement,focused=['project-agent-input','agent-memory-input'].includes(active?.id);
@@ -202,7 +235,11 @@
     const selection=focused?[active.selectionStart,active.selectionEnd]:null;
     const thread=el.querySelector('.project-agent-thread'),scroll=thread?.scrollTop||0;
     const atBottom=!thread||thread.scrollHeight-thread.scrollTop-thread.clientHeight<90;
-    el.innerHTML=render();
+    const html=render();
+    if(html===lastRenderedAgent)return;
+    const expanded=[...el.querySelectorAll('details')].map(d=>d.open);
+    el.innerHTML=html;lastRenderedAgent=html;
+    el.querySelectorAll('details').forEach((d,i)=>{if(i<expanded.length)d.open=expanded[i];});
     const next=el.querySelector('.project-agent-thread');if(next)next.scrollTop=atBottom?next.scrollHeight:scroll;
     if(focused){const editor=document.getElementById(active.id);editor?.focus();if(selection)editor?.setSelectionRange?.(...selection);}
   }
@@ -219,14 +256,14 @@
     input=document.getElementById("project-agent-input").value.trim();if(!input)return;
     selected=document.getElementById("project-agent-model").value;saveDraft();
     busy=true;error="";currentActivity=null;lockWorkspace(true);refresh();
-    try {const context=pageContext();if(E.dirty)await E.persistStateNow();const result=await requestWithActivity(url("/api/agent/plan"),{input,profileId:selected||null,revision:E.revision,pageContext:context,continuationId:pendingContinue},a=>{currentActivity=a;refresh();});E.acceptServerState(result.state);if(result.result?.activity)currentActivity=null;input="";pendingContinue=null;saveDraft(true);}
+    try {const context=pageContext();if(E.dirty)await E.persistStateNow();const result=await requestWithActivity(url("/api/agent/plan"),{input,profileId:selected||null,revision:E.revision,pageContext:context,continuationId:pendingContinue},updateLiveActivity);E.acceptServerState(result.state);if(result.result?.activity)currentActivity=null;input="";pendingContinue=null;saveDraft(true);}
     catch(err){error=err.message;}finally{busy=false;lockWorkspace(false);refresh();}
   }
   async function execute(planId){
     if(busy)return;busy=true;executing=true;error="";currentActivity=null;lockWorkspace(true);refresh();
     try {
       if(E.dirty)await E.persistStateNow();
-      const result=await requestWithActivity(url("/api/agent/execute"),{planId},a=>{currentActivity=a;refresh();});E.acceptServerState(result.state);if(E.state.agentHistory?.find(h=>h.planId===planId)?.executionActivity)currentActivity=null;
+      const result=await requestWithActivity(url("/api/agent/execute"),{planId},updateLiveActivity);E.acceptServerState(result.state);if(E.state.agentHistory?.find(h=>h.planId===planId)?.executionActivity)currentActivity=null;
       if(["error","uncertain"].includes(result.status))throw new Error(result.message);
       E.showToast(result.message,"success");
       const record=E.state.agentHistory.find(h=>h.planId===planId);

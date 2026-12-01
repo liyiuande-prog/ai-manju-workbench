@@ -52,7 +52,7 @@ def shot_check(card, item=None, previous=None, last=False):
         add('cut_chain_conflict', '本镜标记独立切镜，却开启上一镜尾帧续拍；需要统一镜头意图与参考绑定。', 'error')
     if chain and re.search(r'切至|切到|切为|切换.{0,5}(特写|近景|机位)|cut\s+to', story, re.I):
         add('cut_intent_locked', '剧情描述要求切换画面，却使用尾帧续拍；请检查是否应独立起镜。')
-    if not chain and re.search(r'The opening composition is anchored to the preceding clip', prompt, re.I):
+    if previous is not None and not chain and re.search(r'The opening composition is anchored to the preceding clip', prompt, re.I):
         add('anchor_without_chain', '提示词锁定上一镜尾帧，但参考绑定没有开启尾帧续拍。', 'error')
     if last and re.search(r'the next clip continues|供下一镜|下一镜.{0,8}衔接', prompt, re.I):
         add('ending_as_handoff', '集尾仍使用“下一镜继续”的交接模板，应检查结尾反应与收束。')
@@ -92,8 +92,14 @@ def report(state, episode_id=None):
             'method':'规则检查只提示结构矛盾；剧情、表演及运动质量仍需 Agent 结合原文和真实画面判断。'}
 
 
-def ensure_compatible(card, item=None):
-    errors=[f['message'] for f in shot_check(card,item) if f['severity']=='error']
+def previous_shot(catalog, card):
+    videos=[v for v in catalog.get('videos',[]) if v.get('episodeId')==card.get('episodeId')]
+    index=next((i for i,v in enumerate(videos) if v['id']==card['id']),0)
+    return videos[index-1] if index else None
+
+
+def ensure_compatible(card, item=None, previous=None):
+    errors=[f['message'] for f in shot_check(card,item,previous) if f['severity']=='error']
     if errors:raise ValueError(f"镜头 {card.get('code',card.get('id',''))} 导演检查冲突："+'；'.join(errors))
 
 

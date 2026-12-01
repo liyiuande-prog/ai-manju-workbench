@@ -1542,6 +1542,29 @@
     if (vEl) vEl.textContent = `${vDone}/${vTotal}`;
   }
 
+  function mountQueueDialog() {
+    const monitor = document.getElementById("task-monitor");
+    if (!monitor || document.getElementById("queue-dialog")) return;
+    const dialog = document.createElement("dialog");
+    dialog.id = "queue-dialog";
+    dialog.className = "studio-dialog queue-dialog";
+    dialog.setAttribute("aria-labelledby", "queue-dialog-title");
+    dialog.innerHTML = '<div class="dialog-heading"><h2 id="queue-dialog-title">顺序排队</h2><button type="button" class="dialog-close" aria-label="关闭队列">×</button></div><p class="form-hint">任务按列表顺序逐条执行；失败时暂停，重试后继续。</p>';
+    [...monitor.children].slice(1).forEach(child => dialog.appendChild(child));
+    document.body.appendChild(dialog);
+    monitor.setAttribute("role", "button");
+    monitor.setAttribute("tabindex", "0");
+    monitor.setAttribute("aria-haspopup", "dialog");
+    monitor.setAttribute("aria-controls", "queue-dialog");
+    monitor.insertAdjacentHTML("beforeend", '<span class="queue-open-hint">点击查看逐条队列 →</span>');
+    monitor.addEventListener("click", () => dialog.showModal());
+    monitor.addEventListener("keydown", event => {
+      if (event.key === "Enter" || event.key === " ") { event.preventDefault(); dialog.showModal(); }
+    });
+    dialog.querySelector(".dialog-close").addEventListener("click", () => dialog.close());
+    dialog.addEventListener("click", event => { if (event.target === dialog) dialog.close(); });
+  }
+
   function updateSidebarMonitor() {
     const badge = document.getElementById("queue-badge");
     const body = document.getElementById("active-task-body");
@@ -1606,7 +1629,7 @@
 
     if (pendingCount > 0) {
       upcomingEl.classList.remove("hidden");
-      upcomingEl.innerHTML = state.batchQueue.map((q, idx) => {
+      const queueHtml = state.batchQueue.map((q, idx) => {
         const card = getCardCatalog(q.cardId);
         const label = card ? `${card.code} ${card.name || card.title}` : q.cardId;
         return `
@@ -1621,6 +1644,7 @@
           </div>
         `;
       }).join("");
+      if (upcomingEl.innerHTML !== queueHtml) upcomingEl.innerHTML = queueHtml;
     } else {
       upcomingEl.classList.add("hidden");
       upcomingEl.innerHTML = "";
@@ -2750,6 +2774,7 @@
     });
 
     // 左侧队列控制面板事件
+    mountQueueDialog();
     document.getElementById("btn-toggle-queue").addEventListener("click", togglePauseQueue);
     document.getElementById("btn-clear-queue").addEventListener("click", clearPendingQueue);
     document.getElementById("btn-interrupt-active").addEventListener("click", () => {
