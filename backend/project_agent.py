@@ -19,6 +19,8 @@ from . import media_runtime
 from . import director
 from . import story_sections
 from . import agent_workflow
+from . import agent_context
+from . import agent_undo
 from .project_store import ProjectStore, StateConflict
 
 LOCK = threading.RLock()
@@ -35,7 +37,7 @@ project.update: fields={title,summary,styleName,era,customStyleNote}；script.se
 story.update: fields={settings:"故事设定全文",outline:"分集大纲全文",body:"剧本正文全文"}（三个字段可同时写入或只修改指定部分；body兼容原剧本数据）。
 memory.add/memory.remove: text=一条要求的原文。仅当用户明确要求记住、修改或忘记某项要求时提出；不能把模型猜测、示例或临时建议写成长久要求。仍需用户确认计划。confirmedRequirements 中的要求来自用户确认，当前明确要求冲突时先指出冲突，不擅自改写记忆。
 currentPage.selectedObject/selectedCards 标明当前选中对象与版本。「这个镜头/角色/版本」优先指向该对象，未选中或多选有歧义时先询问，不猜测。读图/视频使用该对象选中的版本；审核历史版本时必须带上对应index。
-用户明确要求批量修改多个已有素材/分集时，可额外返回 batch={title,cardIds:[全部目标素材ID],episodeIds:[全部目标集数ID],nextInstruction:"处理下一批的说明"}，单次只修改3–5项。续作必须沿用 activeBatch 的完整范围，只修改未完成项。只有 card.update/card.remove/refs.set/version.select/episode.update 的实际执行会计入此批次进度；不要把写出计划或提交生成称作已经完成。新故事尚无真实集数ID时说明实际写作范围，不编造批量进度。
+用户明确要求批量修改多个已有素材/分集时，可额外返回 batch={title,cardIds:[全部目标素材ID],episodeIds:[全部目标集数ID],nextInstruction:"处理下一批的说明"}，单次只修改3–5项。activeBatch提供未完成项的首批索引；完整范围由服务器保存。续作只修改列出的未完成项，并省略batch字段以沿用服务器完整清单。只有 card.update/card.remove/refs.set/version.select/episode.update 的实际执行会计入此批次进度；不要把写出计划或提交生成称作已经完成。新故事尚无真实集数ID时说明实际写作范围，不编造批量进度。
 card.add: group=characters/scenes/props/videos, id=新建的唯一简短ID, fields={name,prompt,negativePrompt,summary,title,dialogue,speaker,act,episodeId,directorNote,performance,shotSize,beatId,transition}。
 card.update: id, fields 同上；card.remove: id（移出目录，保留文件与备份）。
 refs.set: id=视频ID, assetIds=[角色/场景/道具ID], chainPrevious=布尔，最多9图。
@@ -50,7 +52,10 @@ render.command: action=pause/resume/retry/clear/remove/move/cancel, cardId=可�
 export: kind=project/prompts/manifest；navigate: page=项目页面名, episodeId=可选。
 delivery.start: kind=roughcut/subtitles/package, episodeId=可选，真实导出任务会进入交付列表。
 review.set: id=素材或镜头ID, index=可选生成版本索引, status=approved/pending/needs_redo, note=明确的审核说明，只有用户要求放行且已查看对应版本画面才可提出批准。
-上下文为项目索引，长提示词和原文只给摘要。需要完整内容时先请求只读工具：
+上下文按当前页面与集数加载部分项目索引，省略不等于不存在。跨页或批量任务先检索全项目，不把当前子集当作完整范围。
+read.index: group=可选characters/scenes/props/videos, episodeId=可选, query=可选名称或ID关键词, start=0, limit=1至100（返回真实ID、总数、nextStart）。
+read.versions: id=真实素材ID,start=0,limit=1至20，返回带真实index的版本分页。
+长提示词和原文只给摘要。需要完整内容时先请求只读工具：
 read.cards: cardIds=[素材或镜头ID]，每次最多8个；read.script: start=0起始字符, length=最多30000；
 read.frame: cardIds=[1至4个已生成素材或镜头ID]（直接查看已生成视频的真实尾帧图片或参考图，写下一镜衔接提示词前强烈建议先看上一镜尾帧）；
 read.video: cardIds=[1至3个视频ID]（读取所选版本及裁切范围内的六时点抽帧，附真实时间；不提供音频或完整运动证据）；
@@ -114,50 +119,7 @@ def evidence_state(state,current_page,id):
 
 
 def context(state, current_page=None):
-    catalog = state.get("catalog")
-    if not catalog:
-        raise ValueError("请先打开并保存一个项目")
-    indexed = {"project":catalog["project"]}
-    for group in GROUPS:
-        indexed[group] = []
-        for row in catalog[group]:
-            entry = {k:v for k,v in row.items() if k in ("id", "name", "title", "code", "summary", "storyQuote", "dialogue", "speaker", "act", "duration", "episodeId", "defaultRefs", "defaultChainPrev", "continuity", "directorNote", "performance", "shotSize", "beatId", "transition", "editSeconds", "isEnding")}
-            prompt = state.get("items", {}).get(row["id"], {}).get("prompt", row.get("prompt", ""))
-            entry.update(promptPreview=prompt[:350], promptCharacters=len(prompt))
-            indexed[group].append(entry)
-    items = {}
-    for id, item in state.get("items", {}).items():
-        items[id] = {k:v for k,v in item.items() if k in ("activeIndex", "refs", "lastError", "ratioOverride", "autoUsePrevLastFrame", "needsReview", "impactReasons")}
-        items[id]["versions"] = [{k:v for k,v in version.items() if k in ("localUrl", "createdAt", "lastFrameUrl", "meta", "review", "trim", "media")}
-                                  for version in item.get("versions", [])]
-    script = state.get("script", "")
-    project_meta = catalog["project"]
-    ratio = state.get("settings", {}).get("globalRatio") or project_meta.get("defaultRatio") or "16:9"
-    preset = style_presets.resolve_preset(project_meta.get("styleName"), ratio=ratio, custom_note=project_meta.get("customStyleNote", ""))
-    production_index=copy.deepcopy(state.get('production'))
-    for ep in (production_index or {}).get('episodes',[]):
-        if ep.get('directionDraft'):
-            draft=ep['directionDraft'];plan=draft.get('plan',{})
-            ep['directionDraft']={k:v for k,v in draft.items() if k!='plan'}
-            ep['directionDraft'].update(shotCount=len(plan.get('shotPlan',plan.get('shots',[]))),directorAssessment=plan.get('directorAssessment',{}),coverage='导演草案仅显示说明；使用read.direction查看分镜大纲。')
-    value = {"project":indexed, "scriptPreview":script[:12000], "scriptCharacters":len(script), "production":production_index,
-             "storyDocuments":{k:{'preview':v[:10000],'characters':len(v)} for k,v in story_sections.values(state).items()},
-             "storyReference":{"optional":True,'availableVia':'read.template','instruction':'无需示例也可原创，不恢复已删除的参考文件'},
-             "currentPage":current_page,
-             "confirmedRequirements":agent_workflow.memory(state),"activeBatch":state.get('agentWork'),
-             "activeStylePreset":{"id":preset["id"], "name":preset["name"], "tagline":preset["tagline"],
-                                  "availableStyles":[p["name"] for p in style_presets.list_presets(ratio)]},
-             "contextCoverage":"所有素材均列出，提示词为前350字预览；原文为前12000字预览。使用 read.cards/read.script/read.frame/read.style_guide 获取所需全文、真实尾帧图或风格模板，不得推测省略部分。",
-             "items":items, "settings":{"globalRatio":state.get("settings", {}).get("globalRatio")},
-             "queue":state.get("batchQueue", []), "runningJobs":state.get("runningJobs", {}),
-             "productionTask":state.get("productionTask"), "productionError":state.get("productionError"),
-             "directionChecks":director.report(state),
-             "history":[{"input":str(h.get("input", ""))[:2000], "reply":str(h.get("content", ""))[:6000], "status":h.get("status")}
-                        for h in state.get("agentHistory", [])[:6]][::-1]}
-    text = json.dumps(value, ensure_ascii=False)
-    if len(text) > 240000:
-        raise ValueError("项目索引过大，请按分集拆分项目后重试")
-    return text
+    return agent_context.build(state, current_page)
 
 
 def card(state, id):
@@ -461,11 +423,15 @@ def plan(root, store, payload):
         if not any(isinstance(a, dict) and str(a.get("type", "")).startswith("read.") for a in reads):
             break
         read_turns += 1
-        if read_turns > 7 or len(reads) > 4 or any(not isinstance(a, dict) or a.get("type") not in ("read.cards", "read.script", "read.story", "read.template", "read.frame", "read.video", "read.direction", "read.style_guide") for a in reads):
+        if read_turns > 7 or len(reads) > 4 or any(not isinstance(a, dict) or a.get("type") not in ("read.index", "read.versions", "read.cards", "read.script", "read.story", "read.template", "read.frame", "read.video", "read.direction", "read.style_guide") for a in reads):
             raise ValueError("单次读取范围过大，请缩小到具体分集或镜头后重试")
         outputs = []
         for action in reads:
-            if action['type']=='read.template':
+            if action['type']=='read.index':
+                outputs.append(agent_context.index(state,action))
+            elif action['type']=='read.versions':
+                outputs.append(agent_context.versions(state,action.get('id'),action.get('start',0),action.get('limit',20)))
+            elif action['type']=='read.template':
                 reference=story_sections.template(store)
                 outputs.append({'type':'story_template',**{k:reference[k] for k in ('id','filename','usage','sections')}})
             elif action['type']=='read.story':
@@ -508,7 +474,11 @@ def plan(root, store, payload):
                     raise ValueError("每次可读取1–8个素材或镜头")
                 for id in ids:
                     group, row = card(state, id)
-                    outputs.append({"group":group, "card":row, "currentPrompt":state.get("items", {}).get(id, {}).get("prompt", row.get("prompt", ""))})
+                    item=state.get('items',{}).get(id,{})
+                    outputs.append({"group":group, "card":{k:v for k,v in row.items() if k not in ('prompt','negativePrompt')},
+                                    "currentPrompt":item.get('prompt',row.get('prompt','')),
+                                    "currentNegativePrompt":item.get('negativePrompt',row.get('negativePrompt','')),
+                                    "itemState":{k:item.get(k) for k in ('activeIndex','refs','needsReview','impactReasons','lastError','autoUsePrevLastFrame')}})
                     read_ids.add(id)
             elif action["type"] == "read.frame":
                 ids = action.get("cardIds")
@@ -638,6 +608,8 @@ def execute(root, store, payload, queue):
         value=task_store.read(store,'agent_'+str(id)) or PLANS.get(id)
         if not value or value['root']!=str(store.root):raise ValueError('执行计划不属于当前项目或不存在')
         if value.get('expires') and value['expires']<time.time():raise ValueError('执行计划已过期，请基于当前项目重新规划')
+        if any(h.get('planId')==id and h.get('status')=='undone' for h in store.load().get('agentHistory',[])):
+            return {'status':'undone','message':'此计划的内容修改已撤销，请重新规划','state':store.load()}
         if value.get('status')=='complete' and value.get('result'):return {**value['result'],'state':store.load()}
         if value.get('status')=='error' and value.get('result'):return {**value['result'],'state':store.load()}
         if value.get('status')=='paused':return {'status':'paused','message':'计划已暂停，可从制作检查中继续','state':store.load()}
@@ -663,7 +635,7 @@ def execute(root, store, payload, queue):
         if not production_finished and value.get('contentHash')!=content_hash(state):raise StateConflict('计划生成后项目内容已有修改，请重新规划剩余步骤')
         value.pop('waiting',None)
         chunks=phases(value['actions']);cursor=value.get('nextPhase',0)
-        client_actions=[];applied_actions=[]
+        client_actions=[];applied_actions=[];undo_before=copy.deepcopy(state)
         while cursor<len(chunks):
             state=store.load();simulated,terminal,edits=validate(state,chunks[cursor])
             if terminal and terminal['type'].startswith('render.') and queue is None:raise ValueError('后台生成队列未启动')
@@ -704,7 +676,9 @@ def execute(root, store, payload, queue):
             work=agent_workflow.advance(current,value['batch'],applied_actions,id,value['status'])
             value['batch']=work;task_store.write(store,'agent_'+id,value)
             if record:record['batch']=copy.deepcopy(work)
-        if record:record.update(status=value['status'],execution=copy.deepcopy(receipt))
+        if record:
+            record.update(status=value['status'],execution=copy.deepcopy(receipt))
+            if value['status']=='complete' and agent_undo.record(store,id,undo_before,current,value['actions']):record['undoAvailable']=True
         saved=store.save(current,background=True)
         return {**receipt,'state':saved}
 

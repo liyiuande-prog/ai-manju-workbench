@@ -1,6 +1,6 @@
 (function(){
   "use strict";
-  let E,U,data=null,section="review",focusId="",episode="",busy=false,polling=false,checked=new Set(),playMode="episode",playIndex=0,seamIndex=1,seamPart=0;
+  let E,U,data=null,section="review",focusId="",episode="",busy=false,polling=false,checked=new Set(),playMode="episode",playIndex=0,seamIndex=1,seamPart=0,playerEpoch=0,editorEpoch=0;
   const labels={pending:"待审核",approved:"已通过",needs_redo:"需重做",legacy:"历史版本",missing:"未生成",queued:"排队中",blocked:"等待审核",preparing:"准备素材",submitting:"提交中",running:"运行中",archiving:"归档中",complete:"已完成",error:"失败",review:"提交待核对",stalled:"追踪中断",paused:"已暂停",interrupted:"可恢复",waiting:"等待前序阶段",uncertain:"执行待核对",proposed:"待执行"};
   const esc=v=>U.e(v??"");
   const url=path=>`${path}?projectId=${encodeURIComponent(E.data.project.id)}`;
@@ -11,8 +11,9 @@
   function feedback(text,error=false){const el=document.getElementById("studio-feedback");if(el){el.textContent=text;el.className=error?"form-error":"form-hint";}}
   function filteredVideos(){return E.data.videos.filter(c=>!episode||c.episodeId===episode);}
   function episodeSelect(){return `<label class="studio-episode-filter">集数<select id="studio-episode"><option value="">全部镜头</option>${(E.state.production?.episodes||[]).map(ep=>`<option value="${esc(ep.id)}" ${ep.id===episode?"selected":""}>第 ${ep.number} 集 · ${esc(ep.title)}</option>`).join("")}</select></label>`;}
+  function reviewRows(){return (data?.quality.items||[]).filter(r=>!episode||r.group!=="videos"||card(r.id)?.episodeId===episode);}
   function review(){
-    const rows=(data?.quality.items||[]).filter(r=>!episode||r.group!=="videos"||card(r.id)?.episodeId===episode);
+    const rows=reviewRows();
     const target=card(focusId),item=E.state.items[focusId]||{},v=version(focusId),versions=item.versions||[];
     return `<div class="studio-section-heading"><div><h2>生成审核与修改影响</h2><p>先检查画面，再放行给后续镜头。历史版本保持可用，可随时补做审核。</p></div>${episodeSelect()}</div><div class="studio-mode"><label>生成方式<select id="studio-review-mode"><option value="manual" ${(data?.quality.reviewMode||"manual")==="manual"?"selected":""}>逐镜人工审核</option><option value="auto" ${data?.quality.reviewMode==="auto"?"selected":""}>自动技术检测后继续</option></select></label><span>自动模式检查解码、时长与黑场，不代替人物和剧情审片。</span></div><div class="studio-review-layout"><div class="studio-review-list">${rows.map(r=>`<div class="studio-review-list-row ${r.id===focusId?"active":""}"><input type="checkbox" data-studio-check="${esc(r.id)}" aria-label="选择 ${esc(r.title)} 重做" ${checked.has(r.id)?"checked":""}><button type="button" data-studio-inspect="${esc(r.id)}"><strong>${esc(r.title)}</strong><small class="review-${r.reviewStatus}">${r.needsReview?"需要复核":labels[r.reviewStatus]}</small></button></div>`).join("")}</div><div class="studio-inspector">${target?`<h3>${esc(target.name||target.title)}</h3><p class="form-hint">${esc(target.code)} · ${status(target.id)}</p>${v?`<label class="form-field">审核的生成版本<select id="studio-version-select">${versions.map((row,i)=>`<option value="${i}" ${row===v?"selected":""}>版本 ${i+1} · ${labels[row.review?.status||"legacy"]}</option>`).join("")}</select></label><div class="studio-review-preview">${target.group==="videos"?`<video id="studio-review-media" src="${esc(v.localUrl)}" controls preload="metadata" playsinline></video>`:`<img id="studio-review-media" src="${esc(v.localUrl)}" alt="${esc(target.name||target.title)}">`}</div>${item.needsReview?`<div class="studio-impact"><strong>需要复核</strong>${(item.impactReasons||[]).map(r=>`<p>${esc(r)}</p>`).join("")}</div>`:""}${v.analysisError?`<p class="form-hint">${esc(v.analysisError)}</p>`:""}<label class="form-field">审核备注<textarea id="studio-review-note" rows="2" maxlength="2000" placeholder="例如：人物一致，接戏通过；或右手多指，需要重做">${esc(v.review?.note||"")}</textarea></label><div class="form-actions"><button class="btn-primary" type="button" data-studio-review="approved">通过审核</button><button class="btn-secondary" type="button" data-studio-review="needs_redo">标记需重做</button><button class="btn-ghost-sm" type="button" data-studio-review="pending">暂不放行</button></div>`:`<p class="form-hint">尚未生成。加入队列后，可在这里审核结果。</p>`}`:`<div class="settings-blank">选择左侧素材或镜头，检查生成结果与修改影响。</div>`}</div></div><div class="studio-batch"><span id="studio-selected-count">已选择 ${checked.size} 项</span><button class="btn-secondary" type="button" data-studio-select-affected>选中受影响项目</button><button class="btn-primary" type="button" data-studio-regenerate ${checked.size?"":"disabled"}>将所选项加入重做队列</button></div>`;
   }
@@ -24,7 +25,7 @@
     const rows=(data?.quality.items||[]).filter(r=>r.group==="videos"&&(!episode||card(r.id)?.episodeId===episode));
     return `<div class="studio-section-heading"><div><h2>对白、动作与裁切</h2><p>对白时长为估算，动作密度和静音只作提示，请结合播放确认。</p></div>${episodeSelect()}</div><div class="studio-pacing-list">${rows.map(r=>{
       const c=card(r.id),v=version(r.id),duration=v?.media?.duration||r.pacing.duration;
-      return `<article class="studio-pacing-card"><div><h3>${esc(r.title)}</h3><span class="form-hint">计划 ${r.pacing.duration}s · 估计发声 ${r.pacing.estimatedSpeechSeconds}s${v?.media?` · 实际 ${duration.toFixed(2)}s`:""}</span></div><p>${esc(c.dialogue||"无对白")}</p>${r.pacing.warnings.map(w=>`<p class="studio-impact">${esc(w)}</p>`).join("")}${v?`<video src="${esc(v.localUrl)}" controls preload="none" playsinline></video><form data-studio-trim="${esc(r.id)}"><label>起点（秒）<input name="in" type="number" min="0" max="${duration}" step="0.01" value="${v.trim?.in||0}" required></label><label>终点（秒）<input name="out" type="number" min="0" max="${duration}" step="0.01" value="${v.trim?.out||duration}" required></label><button type="submit" class="btn-secondary">保存裁切并重新审核</button></form>
+      return `<article class="studio-pacing-card"><div><h3>${esc(r.title)}</h3><span class="form-hint">计划 ${r.pacing.duration}s · 估计发声 ${r.pacing.estimatedSpeechSeconds}s${v?.media?` · 实际 ${duration.toFixed(2)}s`:""}</span></div><p>${esc(c.dialogue||"无对白")}</p>${r.pacing.warnings.map(w=>`<p class="studio-impact">${esc(w)}</p>`).join("")}${v?`<video src="${esc(v.localUrl)}" controls preload="none" playsinline></video><form data-studio-trim="${esc(r.id)}" data-version-url="${esc(v.localUrl)}"><label>起点（秒）<input name="in" type="number" min="0" max="${duration}" step="0.01" value="${v.trim?.in||0}" required></label><label>终点（秒）<input name="out" type="number" min="0" max="${duration}" step="0.01" value="${v.trim?.out||duration}" required></label><button type="submit" class="btn-secondary">保存裁切并重新审核</button></form>
       <details><summary>字幕时间校准${v.subtitleCues!==undefined?' · 已保存':''}</summary><p class="form-hint">试听本镜头原视频，修改每条字幕的起止时间。也可导入本镜头的 UTF-8 SRT；时间从原视频 0 秒计起，导出时自动适配裁切。整集 SRT 请先拆分到对应镜头。清空并保存可关闭此版本字幕。</p>
       <form data-studio-subtitles="${esc(r.id)}" data-version-url="${esc(v.localUrl)}"><label class="form-field">导入本镜头 SRT<input type="file" accept=".srt,text/plain,application/x-subrip" data-studio-subtitle-file></label><label class="form-field">字幕与时间<textarea name="srt" rows="7" maxlength="500000" spellcheck="false">${esc(subtitleText(c,v,duration))}</textarea></label><button type="submit" class="btn-secondary">保存字幕校准</button></form></details>`:`<p class="form-hint">生成后可试听并设置裁切。</p>`}</article>`;
     }).join("")}</div>`;
@@ -55,12 +56,19 @@
   }
   async function refresh(renderUI=true){
     if(polling||!E.hasActiveProject)return;polling=true;
-    try {data=await U.api(url("/api/studio/status"));if(!E.dirty){const saved=await U.api(E.projectApi('/api/state'));E.applyServerState(saved);}if(renderUI)render();}
+    const projectId=E.data.project.id,revision=E.revision,edit=editorEpoch,tab=section;
+    const current=()=>E.data.project.id===projectId&&E.revision===revision&&!E.dirty&&editorEpoch===edit&&section===tab;
+    try {
+      const result=await U.api(url("/api/studio/status"));if(!current())return;
+      const saved=await U.api(E.projectApi('/api/state'));if(!current())return;
+      E.applyServerState(saved);data=result;
+      if(renderUI&&document.getElementById('studio-dialog')?.open)render();
+    }
     catch(err){feedback(err.message,true);}finally{polling=false;}
   }
   async function show(tab="review",id=""){
     if(!E.hasActiveProject)return;section=tab;focusId=id||focusId;
-    const current=new URL(location.href).searchParams.get('episode');if(current)episode=current;
+    const current=new URL(location.href).searchParams.get('episode')||"";if(current!==episode)checked.clear();episode=current;
     const dialog=document.getElementById('studio-dialog');if(!dialog.open)dialog.showModal();render();feedback('正在读取项目制作状态…');
     try{if(E.dirty)await E.persistStateNow();await refresh();}catch(err){feedback(err.message,true);}
   }
@@ -69,21 +77,25 @@
     try{if(E.dirty)await E.persistStateNow();const result=await U.post(url('/api/studio/update'),{...payload,revision:E.revision});E.acceptServerState(result.state);data={...data,quality:result.quality};render();feedback('已保存。审核通过后，等待中的依赖任务会自动继续。');}
     catch(err){feedback(err.message,true);}finally{busy=false;}
   }
-  function stopPlayer(){document.getElementById('studio-player')?.pause();}
+  function stopPlayer(){
+    playerEpoch++;const video=document.getElementById('studio-player');if(!video)return;
+    video.onloadedmetadata=video.ontimeupdate=video.onended=video.onerror=null;video.pause();
+  }
   function play(){
-    const videos=filteredVideos(),video=document.getElementById('studio-player');if(!video||!videos.length)return;
+    const token=++playerEpoch,videos=filteredVideos(),video=document.getElementById('studio-player');if(!video||!videos.length)return;
+    const current=()=>token===playerEpoch;
     let index=playMode==='seam'?(seamPart===0?seamIndex-1:seamIndex):playIndex;
     if(index<0||index>=videos.length){stopPlayer();return;}
     const c=videos[index],v=version(c.id),label=document.getElementById('studio-player-label');
     if(!v?.localUrl){video.pause();label.textContent=`${c.code} 缺失生成版本`;if(playMode==='episode'&&document.getElementById('studio-skip-missing')?.checked){playIndex++;play();}return;}
-    if(playMode==='seam'&&videos[index+(seamPart===0?1:-1)]?.episodeId!==c.episodeId){label.textContent='此接点跨集，请选择同一集内接点';return;}
+    if(playMode==='seam'&&(!videos[index+(seamPart===0?1:-1)]||videos[index+(seamPart===0?1:-1)].episodeId!==c.episodeId)){video.pause();label.textContent='此接点跨集，请选择同一集内接点';return;}
     const duration=v.media?.duration||E.state.items[c.id]?.durationOverride||c.duration||5,start=v.trim?.in||0,end=v.trim?.out||duration;
     const from=playMode==='seam'&&seamPart===0?Math.max(start,end-2):start;
     const to=playMode==='seam'&&seamPart===1?Math.min(end,start+2):end;
-    let advancing=false;const advance=()=>{if(advancing)return;advancing=true;if(playMode==='seam')seamPart=1-seamPart;else playIndex++;play();};
-    video.onloadedmetadata=()=>{video.currentTime=Math.min(from,video.duration||from);video.play().catch(()=>{label.textContent+=' · 点击播放器继续';});};
+    let advancing=false;const advance=()=>{if(!current()||advancing)return;advancing=true;if(playMode==='seam')seamPart=1-seamPart;else playIndex++;play();};
+    video.onloadedmetadata=()=>{if(!current())return;video.currentTime=Math.min(from,video.duration||from);video.play().catch(()=>{if(current())label.textContent+=' · 点击播放器继续';});};
     video.ontimeupdate=()=>{if(video.currentTime>=to-0.025)advance();};video.onended=advance;
-    video.onerror=()=>{label.textContent=`${c.code} 媒体文件读取失败`;};
+    video.onerror=()=>{if(!current())return;label.textContent=`${c.code} 媒体文件读取失败`;};
     label.textContent=`${c.code} · ${c.title||c.name} · ${from.toFixed(2)}–${to.toFixed(2)}s · ${status(c.id)}`;
     video.src=v.localUrl;video.load();
   }
@@ -106,7 +118,7 @@
       if(t.dataset.studioInspect){focusId=t.dataset.studioInspect;render();return;}
       if(t.hasAttribute('data-studio-refresh')){await refresh();return;}
       if(t.dataset.studioReview){const index=Number(document.getElementById('studio-version-select').value),v=E.state.items[focusId].versions[index];await update({action:'review',cardId:focusId,index,versionUrl:v.localUrl,status:t.dataset.studioReview,note:document.getElementById('studio-review-note').value});return;}
-      if(t.hasAttribute('data-studio-select-affected')){for(const r of data?.quality.items||[])if(r.needsReview||r.reviewStatus==='needs_redo')checked.add(r.id);render();return;}
+      if(t.hasAttribute('data-studio-select-affected')){for(const r of reviewRows())if(r.needsReview||r.reviewStatus==='needs_redo')checked.add(r.id);render();return;}
       if(t.hasAttribute('data-studio-regenerate')){const result=await window.MANJU_BACKGROUND.enqueue([...checked]);if(result){checked.clear();await refresh();feedback('所选项已加入重做队列；未通过的依赖会阻止后续镜头。');}else feedback('未能加入队列，保留当前选择，请处理错误后重试。',true);return;}
       if(t.dataset.studioPlaymode){stopPlayer();playMode=t.dataset.studioPlaymode;seamPart=0;render();return;}
       if(t.hasAttribute('data-studio-play')){playIndex=0;seamPart=0;play();return;}
@@ -116,7 +128,8 @@
       if(t.dataset.studioTask){busy=true;t.disabled=true;try{if(E.dirty)await E.persistStateNow();const id=t.dataset.taskId,isAgent=id.startsWith('agent_');await U.post(url(isAgent?'/api/agent/task-command':'/api/production/task-command'),{taskId:id,action:t.dataset.studioTask});await refresh();}catch(err){feedback(err.message,true);}finally{busy=false;t.disabled=false;}return;}
       if(t.dataset.studioDelivery){busy=true;t.disabled=true;try{if(E.dirty)await E.persistStateNow();await U.post(url('/api/delivery/start'),{kind:t.dataset.studioDelivery,episodeId:episode||null,revision:E.revision});await refresh();}catch(err){feedback(err.message,true);}finally{busy=false;t.disabled=false;}}
     });
-    document.addEventListener('change',event=>{const t=event.target;if(t.id==='studio-episode'){stopPlayer();episode=t.value;playIndex=0;seamIndex=1;render();}if(t.id==='studio-review-mode')update({action:'mode',mode:t.value});if(t.dataset.studioCheck){t.checked?checked.add(t.dataset.studioCheck):checked.delete(t.dataset.studioCheck);const button=document.querySelector('[data-studio-regenerate]');if(button)button.disabled=!checked.size;const count=document.getElementById('studio-selected-count');if(count)count.textContent=`已选择 ${checked.size} 项`;}if(t.id==='studio-seam-select'){stopPlayer();seamIndex=Number(t.value);seamPart=0;}if(t.id==='studio-version-select'){const v=E.state.items[focusId].versions[Number(t.value)],el=document.getElementById('studio-review-media');el.src=v.localUrl;document.getElementById('studio-review-note').value=v.review?.note||'';}});
+    document.addEventListener('input',event=>{if(event.target.closest?.('#studio-content'))editorEpoch++;});
+    document.addEventListener('change',event=>{if(event.target.closest?.('#studio-content'))editorEpoch++;const t=event.target;if(t.id==='studio-episode'){stopPlayer();episode=t.value;checked.clear();playIndex=0;seamIndex=1;render();}if(t.id==='studio-review-mode')update({action:'mode',mode:t.value});if(t.dataset.studioCheck){t.checked?checked.add(t.dataset.studioCheck):checked.delete(t.dataset.studioCheck);const button=document.querySelector('[data-studio-regenerate]');if(button)button.disabled=!checked.size;const count=document.getElementById('studio-selected-count');if(count)count.textContent=`已选择 ${checked.size} 项`;}if(t.id==='studio-seam-select'){stopPlayer();seamIndex=Number(t.value);seamPart=0;}if(t.id==='studio-version-select'){const v=E.state.items[focusId].versions[Number(t.value)],el=document.getElementById('studio-review-media');el.src=v.localUrl;document.getElementById('studio-review-note').value=v.review?.note||'';}});
     document.addEventListener('change',async event=>{
       const input=event.target;if(!input.hasAttribute?.('data-studio-subtitle-file'))return;
       const file=input.files?.[0];if(!file)return;
@@ -127,6 +140,6 @@
         feedback('字幕已载入编辑框，检查时间后点击「保存字幕校准」。');
       }catch(error){feedback(error.message,true);}finally{input.value='';}
     });
-    document.addEventListener('submit',async event=>{const form=event.target;if(form.dataset.studioTrim){event.preventDefault();const values=Object.fromEntries(new FormData(form));await update({action:'trim',cardId:form.dataset.studioTrim,in:Number(values.in),out:Number(values.out)});}if(form.dataset.studioVariant){event.preventDefault();const values=Object.fromEntries(new FormData(form));await update({action:'variant',cardId:form.dataset.studioVariant,...values,episodeId:episode||null});}if(form.dataset.studioSubtitles){event.preventDefault();const values=Object.fromEntries(new FormData(form));await update({action:'subtitles',cardId:form.dataset.studioSubtitles,versionUrl:form.dataset.versionUrl,srt:values.srt});}});
+    document.addEventListener('submit',async event=>{const form=event.target;if(form.dataset.studioTrim){event.preventDefault();const values=Object.fromEntries(new FormData(form));await update({action:'trim',cardId:form.dataset.studioTrim,versionUrl:form.dataset.versionUrl,in:Number(values.in),out:Number(values.out)});}if(form.dataset.studioVariant){event.preventDefault();const values=Object.fromEntries(new FormData(form));await update({action:'variant',cardId:form.dataset.studioVariant,...values,episodeId:episode||null});}if(form.dataset.studioSubtitles){event.preventDefault();const values=Object.fromEntries(new FormData(form));await update({action:'subtitles',cardId:form.dataset.studioSubtitles,versionUrl:form.dataset.versionUrl,srt:values.srt});}});
   }};
 })();

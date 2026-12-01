@@ -6,6 +6,7 @@ import re
 LIMITS={'settings':50000,'outline':200000,'body':1000000}
 LABELS={'settings':'故事设定','outline':'分集大纲','body':'剧本正文'}
 from .paths import RESOURCES_DIR
+from .agent_workflow import memory
 
 TEMPLATE_PATH=RESOURCES_DIR/'templates'/'default-script.txt'
 
@@ -100,5 +101,5 @@ def import_text(state,text,preserve=False):
 
 def context(state):
     v=values(state)
-    return {'settings':v['settings'],'outline':v['outline'],
+    return {'settings':v['settings'],'outline':v['outline'],'confirmedRequirements':memory(state),
             'instruction':'故事设定与分集大纲作为人物、世界观与剧情结构约束；原文段落只来自剧本正文，不把设定和大纲重复拍摄。'}

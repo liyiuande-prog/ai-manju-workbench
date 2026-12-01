@@ -6,7 +6,7 @@ const path=require('node:path');
 
 // Small DOM fixture for module behavior; this does not replace browser layout QA.
 function fixture(){
-  const elements=new Map(),handlers={},calls=[];
+  const elements=new Map(),handlers={},calls=[],timers=[];
   class Element{
     constructor(id=''){this.id=id;this.value='';this.textContent='';this.open=false;this.checked=false;this.disabled=false;this.currentTime=0;this.duration=4;this.src='';this.listeners={};}
     set innerHTML(value){this.html=value;for(const match of value.matchAll(/<([a-z]+)[^>]*\bid="([^"]+)"[^>]*>/g)){const el=new Element(match[2]);elements.set(match[2],el);}}
@@ -28,12 +28,62 @@ function fixture(){
   const engine={data,state,hasActiveProject:true,dirty:false,revision:3,getActiveVersion:item=>item.versions?.[item.activeIndex??0],projectApi:p=>p+'?projectId=project_fixture',applyServerState(){},acceptServerState(s){this.state=s;Object.assign(state,s);},persistStateNow:async()=>calls.push('save')};
   const ui={e:s=>String(s??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;'),api:async p=>p.includes('/api/studio/status')?{quality,jobs:[],tasks:[]}:state,
     post:async(p,payload)=>{calls.push({p,payload});return{state,quality};}};
-  const context={window:{MANJU_PROJECT_AGENT:{show:input=>calls.push({agentInput:input})},MANJU_BACKGROUND:{enqueue:async ids=>{calls.push({ids});return{added:ids.length};},action:async(action,id)=>calls.push({action,id})}},document,location:{href:'http://localhost/storyboard.html?project=project_fixture&episode=ep1'},URL,console,setInterval(){},FormData:class{constructor(form){return Object.entries(form.values||{});}}};
+  const context={window:{MANJU_PROJECT_AGENT:{show:input=>calls.push({agentInput:input})},MANJU_BACKGROUND:{enqueue:async ids=>{calls.push({ids});return{added:ids.length};},action:async(action,id)=>calls.push({action,id})}},document,location:{href:'http://localhost/storyboard.html?project=project_fixture&episode=ep1'},URL,console,setInterval(fn){timers.push(fn);},FormData:class{constructor(form){return Object.entries(form.values||{});}}};
   vm.createContext(context);vm.runInContext(fs.readFileSync(path.join(__dirname,'../frontend/js/studio_ui.js'),'utf8'),context);
   context.window.MANJU_STUDIO.init(engine,ui);
   async function click(dataset){const target={dataset,closest:()=>target,hasAttribute:name=>Object.hasOwn(dataset,name.replace(/^data-/,'').replace(/-([a-z])/g,(_,c)=>c.toUpperCase()))};for(const fn of handlers.click||[])await fn({target});}
-  return{context,engine,state,data,quality,elements,calls,click,handlers,ui};
+  return{context,engine,state,data,quality,elements,calls,click,handlers,ui,timers};
 }
+
+test('stopping playback disables queued transitions and delayed autoplay',async()=>{
+  const f=fixture();await f.context.window.MANJU_STUDIO.show('player');await f.click({studioPlay:''});
+  const video=f.elements.get('studio-player'),metadata=video.onloadedmetadata,tick=video.ontimeupdate,ended=video.onended;
+  await f.click({studioPlayerStop:''});
+  video.currentTime=4;tick();ended();metadata();
+  assert.equal(video.src,'/media/v1.mp4');assert.equal(video.paused,true);
+});
+
+test('affected selection respects the displayed episode',async()=>{
+  const f=fixture();f.data.videos.push({id:'other',title:'另一集',episodeId:'ep2'});
+  f.quality.items.find(r=>r.id==='v1').needsReview=true;
+  f.quality.items.push({id:'other',title:'另一集',group:'videos',needsReview:true,reviewStatus:'approved'});
+  await f.context.window.MANJU_STUDIO.show('review');await f.click({studioSelectAffected:''});await f.click({studioRegenerate:''});
+  assert.deepEqual(Array.from(f.calls.find(c=>c.ids).ids),['v1']);
+});
+
+test('switching episode clears hidden review selections',async()=>{
+  const f=fixture();await f.context.window.MANJU_STUDIO.show('review');
+  for(const fn of f.handlers.change)await fn({target:{id:'',dataset:{studioCheck:'v1'},checked:true}});
+  for(const fn of f.handlers.change)await fn({target:{id:'studio-episode',value:'ep2',dataset:{}}});
+  assert.match(f.elements.get('studio-content').innerHTML,/已选择 0 项/);
+});
+
+test('trim submission carries the version shown when the form was rendered',async()=>{
+  const f=fixture();await f.context.window.MANJU_STUDIO.show('pacing');
+  const html=f.elements.get('studio-content').innerHTML;
+  assert.match(html,/<form data-studio-trim="v1" data-version-url="\/media\/v1.mp4"/);
+  for(const fn of f.handlers.submit)await fn({target:{dataset:{studioTrim:'v1',versionUrl:'/media/v1.mp4'},values:{in:'1',out:'3'}},preventDefault(){}});
+  assert.equal(f.calls.find(c=>c.payload?.action==='trim').payload.versionUrl,'/media/v1.mp4');
+});
+
+test('a delayed refresh preserves text entered while the request was pending',async()=>{
+  const f=fixture();let finish;f.ui.api=path=>path.includes('/api/studio/status')?new Promise(resolve=>{finish=resolve;}):Promise.resolve(f.state);
+  const opening=f.context.window.MANJU_STUDIO.show('review','a');
+  const note=f.elements.get('studio-review-note');note.value='正在填写的备注';
+  for(const fn of f.handlers.input||[])fn({target:{closest:selector=>selector==='#studio-content'?{}:null}});
+  finish({quality:f.quality,jobs:[],tasks:[]});await opening;
+  assert.equal(f.elements.get('studio-review-note'),note);assert.equal(note.value,'正在填写的备注');
+});
+
+test('a late response cannot replace the result of a newer review operation',async()=>{
+  const f=fixture();await f.context.window.MANJU_STUDIO.show('review','a');
+  let finish;f.ui.api=path=>path.includes('/api/studio/status')?new Promise(resolve=>{finish=resolve;}):Promise.resolve(f.state);
+  const refreshing=f.click({studioRefresh:''});
+  f.ui.post=async()=>{f.engine.revision++;return{state:f.state,quality:{...f.quality,items:f.quality.items.map(r=>r.id==='a'?{...r,reviewStatus:'approved'}:r)}};};
+  f.elements.get('studio-version-select').value='0';await f.click({studioReview:'approved'});
+  finish({quality:f.quality,jobs:[],tasks:[]});await refreshing;
+  assert.match(f.elements.get('studio-content').innerHTML,/女主<\/strong><small class="review-approved">已通过/);
+});
 
 test('review panel shows the current project and sends the selected version for approval',async()=>{
   const f=fixture();await f.context.window.MANJU_STUDIO.show('review','a');

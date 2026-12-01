@@ -72,6 +72,13 @@ class RenderQueue:
         fields['updated']=time.time()
         with self.db() as db:db.execute('UPDATE jobs SET '+','.join(key+'=?' for key in fields)+' WHERE id=?',list(fields.values())+[id])
 
+    def transition(self,id,expected,**fields):
+        """Claim a phase only if cancellation has not already changed its status."""
+        fields['updated']=time.time()
+        with self.db() as db:
+            return bool(db.execute('UPDATE jobs SET '+','.join(key+'=?' for key in fields)+' WHERE id=? AND status=?',
+                                   list(fields.values())+[id,expected]).rowcount)
+
     def runtime(self,project_id):
         """Small live view; sampling progress never needs a full project write."""
         rows=self.jobs(project_id,brief=True,active_only=True)
@@ -147,12 +154,20 @@ class RenderQueue:
                     self.update(a['id'],created=b['created']);self.update(b['id'],created=a['created'])
             elif action=='cancel':
                 rows=[r for r in self.jobs(project_id) if r['status'] in ('preparing','running','submitting','archiving') and (not card_id or r['card_id']==card_id)]
+                if any(r['status']=='submitting' and not r['prompt_id'] for r in rows):
+                    raise ValueError('工作流正在提交，尚未返回任务标识，请稍后再次取消；当前继续追踪，避免遗留未确认任务')
                 for row in rows:
+                    if row['status']=='preparing':
+                        if self.transition(row['id'],'preparing',status='cancelled'):continue
+                        raise ValueError('任务已进入提交阶段，请稍后再次取消')
                     payload=json.loads(row['payload']);url=payload.get('comfyUrl',state.get('settings',{}).get('comfyUrl','http://127.0.0.1:8188'))
-                    queue=requests.get(url+'/queue',timeout=8).json()
-                    if any(q[1]==row['prompt_id'] for q in queue.get('queue_running',[])):requests.post(url+'/interrupt',timeout=8)
-                    elif row['prompt_id']:requests.post(url+'/queue',json={'delete':[row['prompt_id']]},timeout=8)
-                    self.update(row['id'],status='cancelled')
+                    if row['prompt_id']:
+                        response=requests.get(url+'/queue',timeout=8);response.raise_for_status();queue=response.json()
+                        endpoint='/interrupt' if any(q[1]==row['prompt_id'] for q in queue.get('queue_running',[])) else '/queue'
+                        kwargs={} if endpoint=='/interrupt' else {'json':{'delete':[row['prompt_id']]}}
+                        response=requests.post(url+endpoint,timeout=8,**kwargs);response.raise_for_status()
+                    with self.db() as db:
+                        db.execute("UPDATE jobs SET status='cancelled',updated=? WHERE id=? AND status NOT IN ('complete','cancelled')",(time.time(),row['id']))
                 state['queuePaused']=True
             else:raise ValueError('未知队列操作')
             store.save(state,background=True);self.mirror(project_id)
@@ -256,8 +271,11 @@ class RenderQueue:
         observer=None
         try:
             if row['status']=='queued' and not row.get('prompt_id'):
-                self.update(id,status='preparing');self.mirror(project_id)
-                payload=self.prepare(row);self.update(id,payload=json.dumps(payload,ensure_ascii=False),status='submitting');self.mirror(project_id)
+                if not self.transition(id,'queued',status='preparing'):return
+                self.mirror(project_id)
+                payload=self.prepare(row)
+                if not self.transition(id,'preparing',payload=json.dumps(payload,ensure_ascii=False),status='submitting'):return
+                self.mirror(project_id)
                 self.progress(id,startedAt=time.time(),lastEventAt=time.time(),statusText='正在向 ComfyUI 提交任务')
                 observer=self.observe(row,payload)
                 response=requests.post(payload['comfyUrl']+'/prompt',json={'prompt':payload['graph'],'client_id':row['client_id']},timeout=(10,60))
@@ -270,8 +288,10 @@ class RenderQueue:
                 if not prompt_id:
                     prompt_id=self.reconcile(row)
                     if not prompt_id:
-                        self.update(id,status='review',error='提交状态待核对；确认 ComfyUI 没有此任务后，清除此项再重新排队');self.pause_error(project_id);return
-                    self.update(id,status='running',prompt_id=prompt_id);self.mirror(project_id)
+                        if self.transition(id,row['status'],status='review',error='提交状态待核对；确认 ComfyUI 没有此任务后，清除此项再重新排队'):self.pause_error(project_id)
+                        return
+                if not self.transition(id,row['status'],status='running',prompt_id=prompt_id):return
+                self.mirror(project_id)
                 self.progress(id,lastEventAt=time.time())
                 observer=self.observe(row,payload)
             last_seen=time.monotonic();last_queue_check=0
@@ -283,7 +303,8 @@ class RenderQueue:
                     response=requests.get(payload['comfyUrl']+'/history/'+prompt_id,timeout=(8,30));response.raise_for_status();record=response.json().get(prompt_id)
                 except requests.RequestException:
                     if time.monotonic()-last_seen>min(stall_limit,180):
-                        self.update(id,status='stalled',error='连接中断；任务可能仍在 ComfyUI 执行。恢复连接后继续追踪，不会重复提交');self.pause_error(project_id);return
+                        if self.transition(id,'running',status='stalled',error='连接中断；任务可能仍在 ComfyUI 执行。恢复连接后继续追踪，不会重复提交'):self.pause_error(project_id)
+                        return
                     self.stop_event.wait(self.poll_seconds);continue
                 if time.monotonic()-last_queue_check>5:
                     last_queue_check=time.monotonic()
@@ -296,30 +317,34 @@ class RenderQueue:
                         self.progress(id,queuePosition=position,statusText=f'ComfyUI 排队第 {position} 位' if position else 'ComfyUI 正在执行，节点进度以实时事件为准')
                     except (requests.RequestException,ValueError,KeyError,IndexError):pass
                 if not record and time.monotonic()-last_seen>stall_limit:
-                    self.update(id,status='stalled',error='长时间未找到任务历史或队列记录，请核对 ComfyUI 后恢复追踪');self.pause_error(project_id);return
+                    if self.transition(id,'running',status='stalled',error='长时间未找到任务历史或队列记录，请核对 ComfyUI 后恢复追踪'):self.pause_error(project_id)
+                    return
                 if time.monotonic()-last_seen<=stall_limit:
                     with self.db() as db:metric=db.execute('SELECT data FROM telemetry WHERE job_id=?',(id,)).fetchone()
                     observed=json.loads(metric[0]) if metric else {}
                     if observed.get('lastEventAt') and time.time()-observed['lastEventAt']>stall_limit and not observed.get('queuePosition'):
-                        self.update(id,status='stalled',error='执行长时间未报告节点活动，已暂停追踪；核对 ComfyUI 后恢复，保留原任务标识');self.pause_error(project_id);return
+                        if self.transition(id,'running',status='stalled',error='执行长时间未报告节点活动，已暂停追踪；核对 ComfyUI 后恢复，保留原任务标识'):self.pause_error(project_id)
+                        return
                 if record:
                     if record.get('status',{}).get('status_str')=='error':raise GenerationFailed('ComfyUI 生成失败，请查看节点执行信息后重试')
                     output=record.get('outputs',{}).get(payload.get('outputNode') or ('34' if row['kind']=='video' else '20'),{})
                     files=output.get('images') or output.get('videos') or output.get('gifs') or []
                     if files:
-                        self.update(id,status='archiving');self.mirror(project_id)
+                        if not self.transition(id,'running',status='archiving'):return
+                        self.mirror(project_id)
                         self.archive(row,payload,files[0]);return
                     if record.get('status',{}).get('completed'):raise GenerationFailed('任务完成但没有媒体输出')
                 self.stop_event.wait(self.poll_seconds)
         except Exception as exc:
             with self.db() as db:current=db.execute('SELECT status FROM jobs WHERE id=?',(id,)).fetchone()
-            if current and current['status']=='submitting':
-                self.update(id,status='review',error='请求结果不确定，先核对 ComfyUI 任务记录，避免重复生成')
+            if not current or current['status']=='cancelled':return
+            if current['status']=='submitting':
+                changed=self.transition(id,current['status'],status='review',error='请求结果不确定，先核对 ComfyUI 任务记录，避免重复生成')
             else:
                 self.progress(id,retryMode='generate' if isinstance(exc,GenerationFailed) else 'track')
                 message='结果归档失败，重试将继续读取原任务，不会重新生成' if current and current['status']=='archiving' else '任务处理失败，请检查本地服务'
-                self.update(id,status='error',error=str(exc) if isinstance(exc,ValueError) else message)
-            self.pause_error(project_id)
+                changed=self.transition(id,current['status'],status='error',error=str(exc) if isinstance(exc,ValueError) else message)
+            if changed:self.pause_error(project_id)
         finally:
             if observer:observer.close()
 
@@ -361,6 +386,8 @@ class RenderQueue:
             try:self.extract_frame(path,target);version['lastFrameUrl']=media_store.url_for(row['project_id'],name)
             except Exception:version['lastFrameError']='尾帧提取失败，请检查 PyAV 环境'
         with self.legacy_store.workspace_lock:
+            with self.db() as db:current=db.execute('SELECT status FROM jobs WHERE id=?',(row['id'],)).fetchone()
+            if current and current['status']=='cancelled':return
             store=self.store(row['project_id']);state=store.load();item=state.setdefault('items',{}).setdefault(row['card_id'],{'versions':[]})
             stale=bool(payload.get('inputFingerprint') and payload['inputFingerprint']!=quality.fingerprint(state,row['card_id']))
             if state.get('settings',{}).get('reviewMode','manual')=='auto' and version.get('media') and not version.get('analysisError') and not stale:

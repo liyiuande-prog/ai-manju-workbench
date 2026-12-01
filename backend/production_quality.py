@@ -6,6 +6,7 @@ import json
 import math
 import re
 import uuid
+from collections import deque
 from . import director
 
 from .project_store import StateConflict
@@ -40,8 +41,8 @@ def usable(item):
     return bool(v and v.get("localUrl") and review_status(v) in ("approved", "legacy") and not item.get("needsReview"))
 
 
-def dependencies(state, id):
-    cards = catalog(state)
+def dependencies(state, id, *, _cards=None, _previous=None):
+    cards = catalog(state) if _cards is None else _cards
     if id not in cards:
         return []
     group, card = cards[id]
@@ -51,11 +52,21 @@ def dependencies(state, id):
         refs = [{"type":"asset", "assetId":aid} for aid in card.get("defaultRefs", [])]
     result = [r["assetId"] for r in refs if r and r.get("type") == "asset" and r.get("assetId")]
     if group == "videos" and item.get("autoUsePrevLastFrame", card.get("defaultChainPrev", False)):
-        siblings = [c for c in state["catalog"]["videos"] if c.get("episodeId") == card.get("episodeId")]
-        index = next(i for i,c in enumerate(siblings) if c["id"] == id)
-        if index:
-            result.append(siblings[index-1]["id"])
+        if _previous is None:
+            siblings = [c for c in state["catalog"]["videos"] if c.get("episodeId") == card.get("episodeId")]
+            index = next(i for i,c in enumerate(siblings) if c["id"] == id)
+            previous = siblings[index-1]['id'] if index else None
+        else:
+            previous = _previous.get(id)
+        if previous:result.append(previous)
     return list(dict.fromkeys(result))
+
+
+def _dependency_map(state, cards):
+    previous,last={},{}
+    for card in state.get('catalog',{}).get('videos',[]):
+        episode=card.get('episodeId');previous[card['id']]=last.get(episode);last[episode]=card['id']
+    return {id:dependencies(state,id,_cards=cards,_previous=previous) for id in cards}
 
 
 def source_signature(state, id):
@@ -65,8 +76,8 @@ def source_signature(state, id):
             "released":review_status(v) in ('legacy','approved'), "reviewed":not item.get("needsReview", False)}
 
 
-def fingerprint(state, id):
-    cards = catalog(state)
+def fingerprint(state, id, *, _cards=None, _dependencies=None):
+    cards = catalog(state) if _cards is None else _cards
     if id not in cards:
         return ""
     item = state.get("items", {}).get(id, {})
@@ -75,7 +86,7 @@ def fingerprint(state, id):
               "ratio":item.get('ratioOverride') if item.get('ratioOverride') not in (None,'global') else state.get('settings',{}).get('globalRatio'),
               "duration":item.get('durationOverride') or cards[id][1].get('duration'),
               "refs":item.get("refs", cards[id][1].get("defaultRefs", [])),
-              "dependencies":{aid:source_signature(state, aid) for aid in dependencies(state,id)}}
+              "dependencies":{aid:source_signature(state, aid) for aid in (_dependencies[id] if _dependencies is not None else dependencies(state,id,_cards=cards))}}
     return hashlib.sha256(json.dumps(source, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
@@ -84,6 +95,8 @@ def mark_impacts(before, after):
     if not before.get("initialized") or not after.get("catalog"):
         return
     old_cards, cards = catalog(before), catalog(after)
+    old_deps, deps = _dependency_map(before,old_cards), _dependency_map(after,cards)
+    def current_fingerprint(id):return fingerprint(after,id,_cards=cards,_dependencies=deps)
     changed = set()
     for id in old_cards.keys() | cards.keys():
         old = before.get("items", {}).get(id, {})
@@ -92,35 +105,35 @@ def mark_impacts(before, after):
         new_prompt = new.get("prompt", cards.get(id, (None,{}))[1].get("prompt"))
         if source_signature(before,id) != source_signature(after,id) or old_prompt != new_prompt:
             changed.add(id)
-        if id in cards and id in old_cards and active(old) and active(new) and active(old).get('localUrl')==active(new).get('localUrl') and fingerprint(before,id)!=fingerprint(after,id):
-            if (active(new).get('review') or {}).get('inputFingerprint')!=fingerprint(after,id):
+        if id in cards and id in old_cards and active(old) and active(new) and active(old).get('localUrl')==active(new).get('localUrl') and fingerprint(before,id,_cards=old_cards,_dependencies=old_deps)!=current_fingerprint(id):
+            if (active(new).get('review') or {}).get('inputFingerprint')!=current_fingerprint(id):
                 new['needsReview']=True;new['impactReasons']=list(dict.fromkeys(new.get('impactReasons',[])+['提示词、参数或参考绑定已变更，请复核当前生成版本']))
                 changed.add(id)
         if id in cards and active(new) and old_prompt != new_prompt and active(old) and active(old).get("localUrl") == active(new).get("localUrl"):
             new["needsReview"] = True
             new["impactReasons"] = ["提示词已修改，当前生成版本需要复核"]
-    for _ in range(len(cards)+1):
-        added = set()
-        for id in cards:
+    dependents={}
+    for id, inputs in deps.items():
+        for source in inputs:dependents.setdefault(source,[]).append(id)
+    pending=deque(sorted(changed))
+    while pending:
+        source=pending.popleft()
+        for id in dependents.get(source,[]):
             item = after.get("items", {}).get(id, {})
             v = active(item)
             if not v:
                 continue
-            deps = dependencies(after,id)
-            reasons = [f"依赖 {cards.get(aid,(None,{}))[1].get('name') or cards.get(aid,(None,{}))[1].get('title') or aid} 已变更" for aid in deps if aid in changed]
+            reasons = [f"依赖 {cards.get(aid,(None,{}))[1].get('name') or cards.get(aid,(None,{}))[1].get('title') or aid} 已变更" for aid in deps[id] if aid in changed]
             if not reasons:
                 continue
             # A newly generated version or an explicit review acknowledges its current inputs.
             oldv = active(before.get("items", {}).get(id, {})) or {}
-            if v.get("localUrl") != oldv.get("localUrl") or (v.get("review") or {}).get("inputFingerprint") == fingerprint(after,id):
+            if v.get("localUrl") != oldv.get("localUrl") or (v.get("review") or {}).get("inputFingerprint") == current_fingerprint(id):
                 continue
             item["needsReview"] = True
             item["impactReasons"] = list(dict.fromkeys(item.get("impactReasons", [])+reasons))[:20]
             if id not in changed:
-                added.add(id)
-        if not added:
-            break
-        changed.update(added)
+                changed.add(id);pending.append(id)
 
 
 def pacing(card, item=None):
@@ -145,13 +158,14 @@ def pacing(card, item=None):
 
 
 def report(state):
+    cards=catalog(state);deps=_dependency_map(state,cards)
     rows=[]
-    for id,(group,c) in catalog(state).items():
+    for id,(group,c) in cards.items():
         item=state.get("items",{}).get(id,{})
         v=active(item)
         rows.append({"id":id,"group":group,"title":c.get("name") or c.get("title") or id,
                      "reviewStatus":review_status(v),"needsReview":bool(item.get("needsReview")),
-                     "impactReasons":item.get("impactReasons",[]),"dependencies":dependencies(state,id),
+                     "impactReasons":item.get("impactReasons",[]),"dependencies":deps[id],
                      "pacing":pacing(c,item) if group=="videos" else None})
     return {"items":rows,"direction":director.report(state),"reviewMode":state.get("settings",{}).get("reviewMode","manual"),
             "pending":sum(r["reviewStatus"]=="pending" for r in rows),

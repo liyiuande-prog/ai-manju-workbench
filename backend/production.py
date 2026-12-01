@@ -16,6 +16,8 @@ from . import style_presets
 from . import task_store
 from . import director
 from . import story_sections
+from . import creative_context
+from .agent_workflow import memory
 from .project_store import StateConflict
 
 JOBS = {}
@@ -28,6 +30,7 @@ class TaskPaused(Exception):
 
 
 def _cached_complete(root,system,text,**kwargs):
+    system=creative_context.system(system)
     store=getattr(TASK_CONTEXT,'store',None)
     id=getattr(TASK_CONTEXT,'id',None)
     if not store or not id:return ai_service.complete(root,system,text,**kwargs)
@@ -223,6 +226,7 @@ def append_manual_episode(store, payload):
     return {"episode": new_ep, "revision": saved["_revision"], "state": saved}
 
 
+@creative_context.for_state
 def append_analyze(root, state, payload, progress):
     """Analyze newly appended continuation text into additional episodes without modifying earlier episodes."""
     prod = state.get("production")
@@ -345,6 +349,7 @@ def _snap_duration(value, fallback=90):
     return max(30, min(300, int(round(num / 5.0) * 5)))
 
 
+@creative_context.for_state
 def analyze(root, state, payload, progress):
     text = _text(state.get("script", ""), "小说或剧本", 1000000)
     raw_seconds = payload.get("durationSeconds")
@@ -589,7 +594,7 @@ def _prepare_batched(root, ep, count, style_name, custom_note, ratio, shooting_m
 def direction_signature(state, ep):
     """Fingerprint only what this episode is built from, so appending later episodes never invalidates earlier plans."""
     meta=state['catalog']['project']
-    return hashlib.sha256(json.dumps([_episode_source(state, ep),state.get('storySections'),ep.get('synopsis'),ep.get('durationSeconds'),meta.get('styleName'),meta.get('customStyleNote'),state.get('settings',{}).get('globalRatio'),state.get('production',{}).get('shootingMode')],ensure_ascii=False).encode()).hexdigest()
+    return hashlib.sha256(json.dumps([_episode_source(state, ep),state.get('storySections'),ep.get('synopsis'),ep.get('durationSeconds'),meta.get('styleName'),meta.get('customStyleNote'),state.get('settings',{}).get('globalRatio'),state.get('production',{}).get('shootingMode')]+([memory(state)] if memory(state) else []),ensure_ascii=False).encode()).hexdigest()
 
 
 def _legacy_direction_signature(state, ep):
@@ -598,6 +603,7 @@ def _legacy_direction_signature(state, ep):
     return hashlib.sha256(json.dumps([state.get('script'),state.get('storySections'),ep.get('synopsis'),ep.get('durationSeconds'),ep.get('startSegment'),ep.get('endSegment'),meta.get('styleName'),meta.get('customStyleNote'),state.get('settings',{}).get('globalRatio'),state.get('production',{}).get('shootingMode')],ensure_ascii=False).encode()).hexdigest()
 
 
+@creative_context.for_state
 def plan_direction(root, state, payload, progress):
     if not (state.get('production') or {}).get('confirmed'):raise ValueError('请先确认分集方案')
     ep=episode(state,payload.get('episodeId'))
@@ -609,6 +615,7 @@ def plan_direction(root, state, payload, progress):
     ep['directionDraft']={'signature':direction_signature(state,ep),'plan':draft,'createdAt':datetime.now(timezone.utc).isoformat()}
 
 
+@creative_context.for_state
 def prepare(root, state, payload, progress):
     if not (state.get("production") or {}).get("confirmed"):
         raise ValueError("请先确认分集方案")
@@ -622,7 +629,7 @@ def prepare(root, state, payload, progress):
         chunks = [source[i:i + 20000] for i in range(0, len(source), 20000)]
         source = "\n".join(_cached_complete(root, "按本集梗概整理原文中相关动作、对白、人物、场景和道具，保留关键细节，不续写。", f"本集梗概：{ep['synopsis']}\n原文：{chunk}", max_tokens=4000) for chunk in chunks)
     draft=ep.get('directionDraft')
-    if draft and draft.get('signature') not in (direction_signature(state,ep),_legacy_direction_signature(state,ep)):raise ValueError('导演方案依据的原文、风格或分集已改变，请重新规划')
+    if draft and draft.get('signature') not in (direction_signature(state,ep), *([_legacy_direction_signature(state,ep)] if not memory(state) else [])):raise ValueError('导演方案依据的原文、风格或分集已改变，请重新规划')
     project_meta = state["catalog"]["project"]
     style_name = project_meta.get("styleName") or "3D 半写实国漫"
     custom_note = project_meta.get("customStyleNote", "")

@@ -12,6 +12,9 @@
 | `frontend/css/styles.css` | 公共样式与响应式布局 | 全站共用 |
 | `backend/server.py` | HTTP 路由、资源白名单、启动与后台调度 | 不直接公开磁盘目录 |
 | `backend/paths.py` | 安装目录与资源位置 | 不依赖当前工作目录 |
+| `backend/creative_context.py` | 所有创作入口共用的项目要求 | 按任务隔离，参与检查点签名 |
+| `backend/agent_context.py` | 当前范围索引与全项目分页检索 | 正文、提示词和版本按需读取 |
+| `backend/agent_undo.py` | 单次内容修改的逆向字段记录 | 预览、版本检查与冲突保护 |
 | `backend/project_agent.py`、`agent_workflow.py` | Agent 计划、执行、预览、记忆与续作 | 写入有版本检查 |
 | `backend/production.py`、`director.py`、`shot_ops.py` | 故事分集、导演方案与镜头操作 | 复用现有制作流程 |
 | `backend/render_queue.py`、`comfy_progress.py` | 生成队列、恢复与进度 | 实际生成由 ComfyUI 执行 |
@@ -59,5 +62,3 @@ node --test tests/workbench.test.cjs tests/story.test.cjs tests/studio.test.cjs 
 页面 URL 与 API URL 保持原样；页面源码移动到 `frontend/pages/`。旧 `/app.js`、`/styles.css` 等链接保留为资源映射，以便旧页面刷新期间继续加载。新页面使用规范的 `/assets/js/` 和 `/assets/css/`。
 
 后端、配置、模板、开发归档和测试目录不作为静态目录开放。新增可公开资源时需要加入服务端白名单。
-
-公开下载版不包含 `dev/` 历史记录，也不包含用户数据。双击入口通过 `tools/start.ps1` 调用 `tools/launch.py`，为当前安装目录准备独立环境；已有 Python/Node 环境可直接使用 `server.py`。

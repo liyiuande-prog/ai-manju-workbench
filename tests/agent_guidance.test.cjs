@@ -4,7 +4,7 @@ const fs=require('node:fs');
 const vm=require('node:vm');
 const path=require('node:path');
 
-function fixture({page='script',history=[],session=new Map(),episode=null,body='',running={},projectId='project_test'}={}){
+function fixture({page='script',history=[],session=new Map(),storage=new Map(),episode=null,body='',running={},projectId='project_test'}={}){
   const handlers={},windowHandlers={},elements=new Map(),calls=[];
   let document;
   class Element{
@@ -39,13 +39,14 @@ function fixture({page='script',history=[],session=new Map(),episode=null,body='
     async post(url,payload){calls.push({url,payload});return {state:{...engine.state,agentHistory:[{input:payload.input,content:'已回答',status:'answered'}]}};}};
   const window={location:{href:`http://localhost/${page}.html?project=${projectId}${episode?'&episode='+episode:''}`},
     sessionStorage:{getItem:k=>session.get(k)||null,setItem:(k,v)=>session.set(k,v)},
+    localStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v)},
     addEventListener:(type,fn)=>(windowHandlers[type]??=[]).push(fn)};
   const context={window,document,URL,console};
   vm.createContext(context);vm.runInContext(fs.readFileSync(path.join(__dirname,'../frontend/js/project_agent_ui.js'),'utf8'),context);
   window.MANJU_PROJECT_AGENT.init(engine,ui);
-  const click=async dataset=>{const target={dataset,closest(selector){if(selector==='[data-agent-suggestion]'&&dataset.agentSuggestion)return this;if(selector==='[data-agent-dismiss]'&&dataset.dismiss)return this;if(selector==='[data-agent-continue]'&&dataset.agentContinue)return this;if(selector.startsWith('[data-agent-card-id],')&&(dataset.cardId||dataset.agentCardId))return this;return null;}};
+  const click=async dataset=>{const target={dataset,closest(selector){if(selector==='[data-agent-suggestion]'&&dataset.agentSuggestion)return this;if(selector==='[data-agent-dismiss]'&&dataset.dismiss)return this;if(selector==='[data-agent-continue]'&&dataset.agentContinue)return this;if(selector==='[data-agent-undo-preview]'&&dataset.agentUndoPreview)return this;if(selector==='[data-agent-undo]'&&dataset.agentUndo)return this;if(selector.startsWith('[data-agent-card-id],')&&(dataset.cardId||dataset.agentCardId))return this;return null;}};
     for(const fn of handlers.click||[])await fn({target,preventDefault(){},stopImmediatePropagation(){}});};
-  return{api:window.MANJU_PROJECT_AGENT,engine,calls,elements,handlers,windowHandlers,document,window,session,click};
+  return{api:window.MANJU_PROJECT_AGENT,engine,calls,elements,handlers,windowHandlers,document,window,session,storage,ui,click};
 }
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 
@@ -201,4 +202,55 @@ test('opening a prepared story task leaves chat history and the workspace unlock
   assert.equal(f.elements.get('project-agent-input').value,'请创作书店故事，先预览');
   assert.equal(f.engine.state.agentHistory.length,1);assert.equal(f.calls.filter(c=>c.payload).length,0);
   assert.equal(f.elements.get('main-panel').inert,undefined);
+});
+
+
+test('unsent chat and requirements drafts survive page changes while staying project-scoped',async()=>{
+  const storage=new Map(),f=fixture({storage});f.api.show();await flush();
+  const input=f.elements.get('project-agent-input');input.value='继续写书店故事';
+  for(const fn of f.handlers.input)fn({target:input});
+  const memory=f.elements.get('agent-memory-input');memory.value='尚未保存的服装要求';
+  for(const fn of f.handlers.input)fn({target:memory});
+  const next=fixture({page:'characters',storage});next.api.show();await flush();
+  assert.equal(next.elements.get('project-agent-input').value,'继续写书店故事');
+  assert.equal(next.elements.get('agent-memory-input').value,'尚未保存的服装要求');
+  assert.equal(next.calls.filter(c=>c.payload).length,0);
+  const other=fixture({storage,projectId:'other_project'});other.api.show();await flush();
+  assert.equal(other.elements.get('project-agent-input').value,'');
+});
+
+test('a successful send clears its saved draft, while a failed request preserves it',async()=>{
+  const storage=new Map(),f=fixture({storage});f.api.show();await flush();
+  f.elements.get('project-agent-input').value='成功的任务';
+  await f.handlers.submit[0]({target:{id:'project-agent-form'},preventDefault(){}});
+  const reload=fixture({storage});reload.api.show();await flush();assert.equal(reload.elements.get('project-agent-input').value,'');
+  reload.ui.post=async()=>{throw new Error('offline');};reload.elements.get('project-agent-input').value='失败后保留';
+  await reload.handlers.submit[0]({target:{id:'project-agent-form'},preventDefault(){}});
+  const retry=fixture({storage});retry.api.show();await flush();assert.equal(retry.elements.get('project-agent-input').value,'失败后保留');
+});
+
+test('a completed request cannot clear a newer draft written in another tab',async()=>{
+  const storage=new Map(),first=fixture({storage});first.api.show();await flush();
+  let release;first.engine.dirty=true;first.engine.persistStateNow=()=>new Promise(r=>release=r);
+  first.elements.get('project-agent-input').value='原来的任务';
+  const sending=first.handlers.submit[0]({target:{id:'project-agent-form'},preventDefault(){}});
+  const other=fixture({storage});other.api.show();await flush();
+  const editor=other.elements.get('project-agent-input');editor.value='另一个标签页的新草稿';
+  for(const fn of other.handlers.input)fn({target:editor});
+  release();await sending;
+  const reload=fixture({storage});reload.api.show();await flush();assert.equal(reload.elements.get('project-agent-input').value,'另一个标签页的新草稿');
+});
+
+test('undo requires a preview and explicit confirmation with its revision',async()=>{
+  const history=[{planId:'plan_1',status:'complete',undoAvailable:true,input:'改名字',content:'已执行',actions:[{type:'project.update',fields:{title:'New'}}]}];
+  const f=fixture({history});f.api.show();await flush();
+  f.ui.post=async(url,payload)=>{f.calls.push({url,payload});return url.includes('undo-preview')?
+    {revision:12,preview:{target:'撤销',fields:[{key:'title',before:'New',after:'Old'}]},note:'只还原这些字段'}:
+    {state:{...f.engine.state,agentHistory:[{...history[0],status:'undone',undoAvailable:false}]},message:'已撤销'};};
+  await f.click({agentUndoPreview:'plan_1'});await flush();
+  assert.match(f.elements.get('project-agent-content').innerHTML,/确认撤销这些修改/);
+  assert.equal(f.calls.filter(c=>c.url?.endsWith('/api/agent/undo')).length,0);
+  await f.click({agentUndo:'plan_1'});await flush();
+  const call=f.calls.find(c=>c.url?.includes('/api/agent/undo?'));
+  assert.equal(call.payload.revision,12);assert.equal(f.engine.state.agentHistory[0].status,'undone');
 });

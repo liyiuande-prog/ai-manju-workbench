@@ -298,8 +298,14 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             spec = range_header[6:].split(",", 1)[0].strip()
             start_str, _, end_str = spec.partition("-")
             try:
-                start = int(start_str) if start_str else 0
-                end = int(end_str) if end_str else file_size - 1
+                if not start_str:
+                    suffix = int(end_str)
+                    if suffix <= 0 or file_size == 0:raise ValueError('Invalid suffix range')
+                    start, end = max(0, file_size - suffix), file_size - 1
+                else:
+                    start = int(start_str)
+                    end = int(end_str) if end_str else file_size - 1
+                    if start < 0:raise ValueError('Invalid range start')
             except ValueError:
                 self.send_response(416)
                 self.send_header("Content-Range", f"bytes */{file_size}")
@@ -591,7 +597,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             except Exception:self._send_json(500,{'error':'制作操作失败，请检查服务状态'})
             return
 
-        if path in ('/api/agent/plan', '/api/agent/execute', '/api/agent/memory'):
+        if path in ('/api/agent/plan', '/api/agent/execute', '/api/agent/memory', '/api/agent/undo-preview', '/api/agent/undo'):
             origin = self.headers.get('Origin')
             if origin and urlparse(origin).netloc != self.headers.get('Host'):
                 self._send_json(403, {'error':'仅允许工作台页面调用'})
@@ -601,7 +607,10 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     raise ValueError('Agent 必须在指定项目中使用')
                 payload = self._read_json_body()
                 store = self._project_store(query)
-                if path.endswith('memory'):
+                if path in ('/api/agent/undo-preview','/api/agent/undo'):
+                    from . import agent_undo
+                    result=agent_undo.preview(store,payload) if path.endswith('preview') else agent_undo.undo(store,payload)
+                elif path.endswith('memory'):
                     from . import agent_workflow
                     result=agent_workflow.save_memory(store,payload)
                 else:result = project_agent.plan(DATA_DIR, store, payload) if path.endswith('plan') else project_agent.execute(DATA_DIR, store, payload, RENDER_QUEUE)
@@ -653,7 +662,10 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 payload = self._read_json_body()
                 handlers = {"/api/ai/config":ai_service.save_config, "/api/ai/run":ai_service.run,
                             "/api/ai/models":ai_service.models, "/api/ai/test":ai_service.test_connection}
-                result = handlers[path](DATA_DIR, payload)
+                if path == '/api/ai/run':
+                    from . import creative_context
+                    with creative_context.using(self._project_store(query).load()):result = handlers[path](DATA_DIR,payload)
+                else:result = handlers[path](DATA_DIR, payload)
                 self._send_json(200, {"ok": True, **result})
             except ValueError as exc:
                 self._send_json(400, {"error": str(exc)})

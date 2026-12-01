@@ -158,12 +158,12 @@ class ProjectStore:
         if type(expected) is not int or expected != current.get("_revision", 0):
             raise StateConflict("另一页面已更新项目。请先导出当前编辑，再刷新页面，避免覆盖较新数据。")
 
-    def save(self, payload, background=False):
+    def save(self, payload, background=False, manage_work=False):
         value = self.validate(copy.deepcopy(payload))
         with self.workspace_lock, self.lock:
             current = self.load()
             if 'agentMemory' not in value and 'agentMemory' in current:value['agentMemory']=copy.deepcopy(current['agentMemory'])
-            if not background:
+            if not background and not manage_work:
                 if 'agentWork' in current:value['agentWork']=copy.deepcopy(current['agentWork'])
                 else:value.pop('agentWork',None)
             if current.get("projectId") and value.get("projectId") != current["projectId"]:

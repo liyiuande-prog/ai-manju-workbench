@@ -2237,3 +2237,7 @@ input:focus-visible,textarea:focus-visible,select:focus-visible { outline:2px so
 }
 
 .page-actions { flex-wrap:wrap; min-width:0; max-width:100%; }
+
+.agent-undo-preview { border:1px solid #d8c9e8; border-radius:9px; padding:12px; margin-top:12px; background:#faf7fe; }
+.agent-undo-preview .form-actions { flex-wrap:wrap; }
+#agent-draft-status { color:#797080; }

@@ -11,6 +11,7 @@ from urllib.parse import urlparse
 
 import requests
 from . import style_presets
+from . import creative_context
 
 LOCK = threading.RLock()
 TASKS = {
@@ -252,6 +253,7 @@ def complete(root, system, text, settings=None, max_tokens=24576, images=None):
     settings = settings or connection_settings(root)
     if not settings.get("model"):
         raise ValueError("请先获取模型并保存默认模型")
+    system = creative_context.system(system)
     user_content = _build_user_content(text, images=images)
     url = settings["baseUrl"].rstrip("/") + "/chat/completions"
     req_headers = headers(settings)
@@ -353,6 +355,7 @@ def run(root, payload):
             system += (' 严格只输出JSON：{"cards":[{"name":"名称","prompt":"完整提示词",'
                        '"summary":"中文描述","act":"第1幕","dialogue":"对白，可为空"}]}，不超过40项。')
     from .director import RULES
+    system = creative_context.system(system)
     system += '\n' + RULES + '\n本接口只返回内容与建议，不可实际调用只读或写入工具；没有像素、音频证据时明确说明。'
     headers = {"Content-Type": "application/json"}
     if settings.get("apiKey"):

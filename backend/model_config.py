@@ -73,13 +73,20 @@ def resolve(root, kind):
 
 def build(config, item, references, previous, settings):
     import secrets
+    try:
+        seed = float(item.get('seed'))
+        seed = int(seed) if seed.is_integer() and 0 <= seed <= 9007199254740991 else None
+    except (TypeError, ValueError, OverflowError):
+        seed = None
+    if seed is None:
+        seed = secrets.randbelow(2**32)
     graph = copy.deepcopy(config["graph"])
     ratio = item.get("ratioOverride")
     if ratio not in ("16:9", "9:16"):
         ratio = settings.get("globalRatio", "16:9")
     width, height = (768, 1376) if ratio == "9:16" else (1376, 768)
     values = {"prompt":item.get("prompt", ""), "negativePrompt":item.get("negativePrompt", ""),
-              "seed":secrets.randbelow(2**32), "width":width, "height":height, "previousFrame":previous}
+              "seed":seed, "width":width, "height":height, "previousFrame":previous}
     for binding in config["bindings"]:
         source = binding["source"]
         if source == "reference":

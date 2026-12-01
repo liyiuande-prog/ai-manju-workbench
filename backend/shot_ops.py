@@ -9,6 +9,7 @@ from . import media_store
 from . import media_runtime
 from . import production
 from . import style_presets
+from . import creative_context
 from .project_store import StateConflict
 
 
@@ -87,7 +88,7 @@ def rewrite(root,store,payload):
              'episodeDirection':{k:ep.get(k) for k in ('synopsis','cliffhanger','directorAssessment')} if ep else None,
              'request':str(payload.get('instruction','改善人物一致性、动作节奏与衔接，不改变剧情。'))[:5000]}
     import json
-    result=ai_service.parse_json(ai_service.complete(root,system,json.dumps(context,ensure_ascii=False),max_tokens=16384))
+    result=ai_service.parse_json(ai_service.complete(root,creative_context.system(system,state),json.dumps(context,ensure_ascii=False),max_tokens=16384))
     prompt=result.get('prompt')
     if not isinstance(prompt,str) or not prompt.strip():raise ValueError('未收到有效提示词')
     return {'prompt':prompt,'cardId':card['id']}
@@ -204,7 +205,7 @@ def align_with_prev_frame(root, store, payload, extract_frame=None):
     result = ai_service.parse_json(
         ai_service.complete(
             root,
-            system,
+            creative_context.system(system, state),
             json.dumps(request_payload, ensure_ascii=False),
             settings=settings,
             max_tokens=24576,
