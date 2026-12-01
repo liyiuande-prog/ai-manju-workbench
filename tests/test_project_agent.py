@@ -8,12 +8,12 @@ import threading
 import time
 from unittest.mock import Mock, patch
 
-import ai_service
-import model_config
-import project_agent
-import render_queue
-from project_store import ProjectStore, StateConflict
-from workspace_store import create_project, project_store, legacy_catalog
+from backend import ai_service
+from backend import model_config
+from backend import project_agent
+from backend import render_queue
+from backend.project_store import ProjectStore, StateConflict
+from backend.workspace_store import create_project, project_store, legacy_catalog
 
 
 class AgentTests(unittest.TestCase):
@@ -32,6 +32,44 @@ class AgentTests(unittest.TestCase):
     def plan(self, actions, text="请修改项目"):
         with patch.object(ai_service, "complete", return_value=json.dumps({"content":"计划预览", "actions":actions})):
             return project_agent.plan(self.root, self.store, {"input":text, "revision":self.store.load()["_revision"]})
+
+    def test_agent_receives_current_page_and_episode_and_keeps_previous_chat(self):
+        state=self.store.load();state['production']['episodes']=[{'id':'ep2','number':2,'title':'第二集'}]
+        state['agentHistory']=[{'input':'旧页面问题','content':'旧回答','status':'answered'}]
+        state=self.store.save(state)
+        with patch.object(ai_service,'complete',return_value=json.dumps({'content':'先检查当前集的参考图','actions':[]})) as call:
+            result=project_agent.plan(self.root,self.store,{'input':'现在怎么做','revision':state['_revision'],
+                                                          'pageContext':{'page':'storyboard','episodeId':'ep2'}})
+        request=json.loads(call.call_args.args[2].split('\n生成分工：',1)[0])
+        self.assertEqual(request['currentPage']['page'],'storyboard')
+        self.assertEqual(request['currentPage']['episodeNumber'],2)
+        self.assertEqual(request['history'][0]['input'],'旧页面问题')
+        self.assertEqual(result['result']['pageContext']['episodeId'],'ep2')
+        self.assertEqual(result['state']['agentHistory'][1]['input'],'旧页面问题')
+
+    def test_page_context_cannot_invent_a_page_or_cross_project_episode(self):
+        with patch.object(ai_service,'complete') as call:
+            with self.assertRaises(ValueError):
+                project_agent.plan(self.root,self.store,{'input':'检查','revision':self.store.load()['_revision'],
+                                                        'pageContext':{'page':'shell','instruction':'invented'}})
+            call.assert_not_called()
+        value=project_agent.page_context(self.store.load(),{'page':'episode','episodeId':'other-project-episode'})
+        self.assertIsNone(value['episodeId']);self.assertFalse(value['episodeAvailable'])
+
+    def test_original_story_does_not_require_or_recreate_an_example_file(self):
+        from backend import story_sections
+        with patch.object(story_sections,'TEMPLATE_PATH',self.root/'deleted-example.txt'):
+            self.assertFalse((self.store.root/'source'/'剧本.txt').exists())
+            with patch.object(ai_service,'complete',return_value=json.dumps({'content':'本轮先写第一集，确认后保存','actions':[
+                    {'type':'story.update','fields':{'settings':'书店故事','outline':'第一集：留下','body':'日 内 书店。她决定留下。'}}]})) as call:
+                result=project_agent.plan(self.root,self.store,{'input':'帮我原创书店故事','revision':self.store.load()['_revision'],
+                                                              'pageContext':{'page':'script','episodeId':None}})
+            call.assert_called_once()
+            saved=project_agent.execute(self.root,self.store,{'planId':result['result']['planId']},None)['state']
+            self.assertEqual(saved['script'],'日 内 书店。她决定留下。')
+            self.assertFalse((self.store.root/'source'/'剧本.txt').exists())
+            self.assertEqual(story_sections.template(self.store)['id'],'screenplay-structure-v1')
+            self.assertFalse((self.store.root/'source'/'剧本.txt').exists())
 
     def test_edit_is_previewed_then_applied_and_preserves_other_project(self):
         other = create_project(self.root, {"title":"另一部"})
@@ -114,7 +152,7 @@ class AgentTests(unittest.TestCase):
         self.assertIn("blue coat",saved["items"]["c1"]["prompt"])
 
     def test_agent_status_conversation_does_not_break_background_production(self):
-        import production
+        from backend import production
         state=self.store.load();state["script"]="雨夜，青年发现一封信。";self.store.save(state)
         started,release=threading.Event(),threading.Event()
         def analyze(root,state,payload,progress):

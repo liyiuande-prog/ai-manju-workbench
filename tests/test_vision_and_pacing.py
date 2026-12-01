@@ -11,15 +11,15 @@ from unittest.mock import Mock, patch
 
 from PIL import Image
 
-import ai_service
-import media_store
-import production
-import project_agent
-import server
-import shot_ops
-import style_presets
-from project_store import ProjectStore
-from workspace_store import create_project, legacy_catalog, project_store
+from backend import ai_service
+from backend import media_store
+from backend import production
+from backend import project_agent
+from backend import server
+from backend import shot_ops
+from backend import style_presets
+from backend.project_store import ProjectStore
+from backend.workspace_store import create_project, legacy_catalog, project_store
 
 
 def _make_png_bytes(width=64, height=36, color=(80, 120, 200)):
@@ -408,7 +408,7 @@ class VisionAndPacingTests(unittest.TestCase):
         self.assertEqual(len(planned["result"]["actions"]), 1)
 
     def test_interrupted_status_clears_production_task_and_listing_skips_checkpoints(self):
-        import task_store
+        from backend import task_store
         pid, store = self._setup_episode_with_shots()
         job_id = "job_dead_after_restart"
         task_store.write(store, job_id, {"status": "running", "message": "规划中", "action": "direction", "payload": {"action": "direction", "episodeId": "ep_1"}})
@@ -542,7 +542,7 @@ class VisionAndPacingTests(unittest.TestCase):
 
 
     def test_review_batch_approves_pending_assets_and_unblocks_video_readiness(self):
-        import production_quality
+        from backend import production_quality
         pid, store = self._setup_episode_with_shots()
         state = store.load()
         for aid, status in (("char_girl", "pending"), ("char_boy", "pending"), ("scene_eaves", "needs_redo")):

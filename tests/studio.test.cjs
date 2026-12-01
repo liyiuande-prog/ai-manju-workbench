@@ -28,8 +28,8 @@ function fixture(){
   const engine={data,state,hasActiveProject:true,dirty:false,revision:3,getActiveVersion:item=>item.versions?.[item.activeIndex??0],projectApi:p=>p+'?projectId=project_fixture',applyServerState(){},acceptServerState(s){this.state=s;Object.assign(state,s);},persistStateNow:async()=>calls.push('save')};
   const ui={e:s=>String(s??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;'),api:async p=>p.includes('/api/studio/status')?{quality,jobs:[],tasks:[]}:state,
     post:async(p,payload)=>{calls.push({p,payload});return{state,quality};}};
-  const context={window:{MANJU_PROJECT_AGENT:{show:input=>calls.push({agentInput:input})},MANJU_BACKGROUND:{enqueue:async ids=>{calls.push({ids});return{added:ids.length};},action:async(action,id)=>calls.push({action,id})}},document,location:{href:'http://localhost/storyboard.html?project=project_fixture&episode=ep1'},URL,console,setInterval(){},FormData:class{}};
-  vm.createContext(context);vm.runInContext(fs.readFileSync(path.join(__dirname,'../studio_ui.js'),'utf8'),context);
+  const context={window:{MANJU_PROJECT_AGENT:{show:input=>calls.push({agentInput:input})},MANJU_BACKGROUND:{enqueue:async ids=>{calls.push({ids});return{added:ids.length};},action:async(action,id)=>calls.push({action,id})}},document,location:{href:'http://localhost/storyboard.html?project=project_fixture&episode=ep1'},URL,console,setInterval(){},FormData:class{constructor(form){return Object.entries(form.values||{});}}};
+  vm.createContext(context);vm.runInContext(fs.readFileSync(path.join(__dirname,'../frontend/js/studio_ui.js'),'utf8'),context);
   context.window.MANJU_STUDIO.init(engine,ui);
   async function click(dataset){const target={dataset,closest:()=>target,hasAttribute:name=>Object.hasOwn(dataset,name.replace(/^data-/,'').replace(/-([a-z])/g,(_,c)=>c.toUpperCase()))};for(const fn of handlers.click||[])await fn({target});}
   return{context,engine,state,data,quality,elements,calls,click,handlers,ui};
@@ -75,7 +75,7 @@ test('director panel shows specific conflicts and prepares a scoped Agent task w
 test('episode preparation exposes the saved dramatic outline before expanding video prompts',()=>{
   const f=fixture();f.context.document.body.dataset={page:'episode'};f.context.window.location=f.context.location;
   const ep=f.state.production.episodes[0];ep.prepared=false;ep.durationSeconds=35;ep.directionDraft={plan:{directorAssessment:{intent:'决定是否离开',relationships:'旅客与售票员',issues:['结尾需要反应'],beats:[{id:'b1',sourceText:'青年摇头',purpose:'做出决定',action:'收票',reaction:'对方等待',change:'不走了'}],ending:'摇头后切出'},shotPlan:[{title:'收票',shotSize:'手部特写',directorNote:'用动作表达决定',performance:'先停手再收票',dialogue:'',editSeconds:1.5,chainPrevious:false}]}};
-  vm.runInContext(fs.readFileSync(path.join(__dirname,'../production_ui.js'),'utf8'),f.context);
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'../frontend/js/production_ui.js'),'utf8'),f.context);
   f.context.window.MANJU_PRODUCTION.connect(f.engine,{...f.ui,heading:()=>'',empty:()=>'',arrow:'',spark:''});
   const panel={innerHTML:''};f.context.window.MANJU_PRODUCTION.render(panel,'episode');
   assert.match(panel.innerHTML,/青年摇头/);assert.match(panel.innerHTML,/用动作表达决定/);assert.match(panel.innerHTML,/建议成片约 1.5 秒/);assert.match(panel.innerHTML,/采用方案并展开分镜提示词/);
@@ -89,7 +89,7 @@ function productionFixture(requestedEpisode=null,setup=()=>{},pageName='storyboa
   f.context.window.history={replaceState:(_state,_title,url)=>{f.context.window.location.href=url;f.calls.push({replaceUrl:url});}};
   f.engine.renderVideoCardHtml=c=>`<article data-current-video="${c.id}">${c.title}</article>`;
   f.engine.showToast=(message,type)=>f.calls.push({message,type});
-  vm.runInContext(fs.readFileSync(path.join(__dirname,'../production_ui.js'),'utf8'),f.context);
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'../frontend/js/production_ui.js'),'utf8'),f.context);
   f.context.window.MANJU_PRODUCTION.connect(f.engine,{...f.ui,heading:(_eyebrow,title,subtitle,actions='')=>`<h2>${title}</h2><p>${subtitle}</p>${actions}`,empty:(title,text,action='')=>`<h3>${title}</h3>${text}${action}`,arrow:'',spark:''});
   f.panel={innerHTML:'',querySelector:()=>null};
   f.render=()=>{f.context.window.MANJU_PRODUCTION.render(f.panel,'videos');return f.panel.innerHTML;};
@@ -157,7 +157,8 @@ function storyFixture(){
   f.context.window.addEventListener=()=>{};f.context.sessionStorage={getItem:()=>null};
   f.engine.scheduleSaveState=()=>f.calls.push({scheduled:true});
   f.engine.renderMainContent=()=>f.context.window.MANJU_PRODUCTION.render(f.panel,'import');
-  f.context.window.MANJU_PROJECT_AGENT.ask=async task=>f.calls.push({storyTask:task});
+  f.context.window.MANJU_PROJECT_AGENT.show=task=>f.calls.push({storyTask:task});
+  f.context.window.MANJU_PROJECT_AGENT.ask=async()=>{throw new Error('Story entry must not send automatically');};
   f.context.window.MANJU_PRODUCTION.init();
   f.source=()=>{f.engine.renderMainContent();return f.panel.innerHTML;};
   f.storyClick=async dataset=>{
@@ -185,10 +186,11 @@ test('story creation page shows only the script body editor and auto-saves edits
   assert.equal(f.calls.filter(c=>c.scheduled).length,1);
 });
 
-test('one sentence is passed to the project Agent to write script body',async()=>{
+test('story creation prepares an editable Agent draft without sending or saving',async()=>{
   const f=storyFixture();await f.type('story-idea','写一个温暖的书店故事，共3集');await f.storyClick({storyAgent:''});
   const task=f.calls.find(c=>c.storyTask)?.storyTask;
-  assert.match(task,/温暖的书店故事/);assert.match(task,/read.template/);assert.match(task,/story.update/);assert.match(task,/body/);
+  assert.match(task,/温暖的书店故事/);assert.doesNotMatch(task,/示例|参考文件|story.update|read.template/);assert.match(task,/剧本正文/);assert.match(task,/预览/);
+  assert.equal(f.calls.filter(c=>c.payload).length,0);assert.equal(f.calls.includes('save'),false);
   assert.equal(f.state.script,'');
 });
 
@@ -256,7 +258,7 @@ function workspaceEntryFixture(pageName,href){
   const window={location:{href,assign(url){this.href=url;calls.push({navigate:url});}},history:{replaceState(_s,_t,url){window.location.href=url;}},MANJU_SETTINGS:{init(){}},MANJU_PROJECT_AGENT:{init(){},show(){calls.push({agentOpened:true});}},MANJU_STUDIO:{init(){}},MANJU_PRODUCTION:{init(){},connect(){},busy:false}};
   const engine={data:{project:{id:'project_fixture',title:'测试'},characters:[],scenes:[],props:[],videos:[]},state:{settings:{globalRatio:'16:9'},runningJobs:{},batchQueue:[]},hasActiveProject:pageName!=='projects',escapeHtml:v=>String(v??''),renderMainContent(){},persistStateNow:async()=>calls.push({save:true}),showToast(){}};
   const context={window,document,URL,console,FormData:class{constructor(form){return Object.entries(form.values);}},fetch:async(path,options)=>({ok:true,json:async()=>path==='/api/projects'?(options?.method==='POST'?{projectId:'project_new'}:{projects:[]}):{presets:[]}})};
-  vm.createContext(context);vm.runInContext(fs.readFileSync(path.join(__dirname,'../workspace.js'),'utf8'),context);
+  vm.createContext(context);vm.runInContext(fs.readFileSync(path.join(__dirname,'../frontend/js/workspace.js'),'utf8'),context);
   window.MANJU_WORKSPACE.connect(engine);window.MANJU_WORKSPACE.init();
   return {window,calls,handlers};
 }
@@ -272,4 +274,30 @@ test('successful project creation opens the project Agent on the destination pag
   assert.equal(new URL(destination.window.location.href).searchParams.has('assistant'),false);
   const reload=workspaceEntryFixture('import',destination.window.location.href);
   assert.equal(reload.calls.filter(c=>c.agentOpened).length,0);
+});
+
+test('subtitle calibration uses original clip time and saves against the displayed version',async()=>{
+  const f=fixture();
+  f.state.items.v1.versions[0].trim={in:1,out:3};
+  f.state.items.v1.versions[0].subtitleCues=[{start:.5,end:2,text:'实际对白'}];
+  await f.context.window.MANJU_STUDIO.show('pacing','v1');
+  const html=f.elements.get('studio-content').innerHTML;
+  assert.match(html,/字幕时间校准/);
+  assert.match(html,/00:00:00,500 --&gt; 00:00:02,000|00:00:00,500 --> 00:00:02,000/);
+  assert.match(html,/data-version-url="\/media\/v1.mp4"/);
+  const form={dataset:{studioSubtitles:'v1',versionUrl:'/media/v1.mp4'},values:{srt:'1\n00:00:00,500 --> 00:00:02,000\n实际对白'}};
+  for(const fn of f.handlers.submit)await fn({target:form,preventDefault(){}});
+  const saved=f.calls.find(c=>c.payload?.action==='subtitles');
+  assert.equal(saved.payload.versionUrl,'/media/v1.mp4');
+  assert.equal(saved.payload.cardId,'v1');
+  assert.match(saved.payload.srt,/实际对白/);
+});
+
+test('importing a per-clip SRT loads the editor without saving prematurely',async()=>{
+  const f=fixture(),textarea={value:''},input={dataset:{},value:'selected',files:[{size:100,text:async()=> '1\n00:00:01,000 --> 00:00:02,000\n你好'}],
+    hasAttribute:name=>name==='data-studio-subtitle-file',closest:()=>({querySelector:()=>textarea})};
+  for(const fn of f.handlers.change)await fn({target:input});
+  assert.match(textarea.value,/00:00:01,000/);
+  assert.equal(f.calls.filter(c=>c.payload).length,0);
+  assert.equal(input.value,'');
 });

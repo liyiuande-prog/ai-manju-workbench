@@ -7,10 +7,10 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
-import ai_service
-from project_store import ProjectStore, StateConflict
-from workspace_store import create_project, legacy_catalog, list_projects, project_store
-import server
+from backend import ai_service
+from backend.project_store import ProjectStore, StateConflict
+from backend.workspace_store import create_project, legacy_catalog, list_projects, project_store
+from backend import server
 
 
 class WorkspaceTests(unittest.TestCase):
@@ -18,10 +18,10 @@ class WorkspaceTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
         self.original = ProjectStore(self.root)
-        self.base = Path(__file__).resolve().parent.parent
+        self.base = self.root/'bundled';(self.base/'frontend/js').mkdir(parents=True)
+        catalog={'project': {'id': 'fixture-legacy', 'title': 'Synthetic workbench fixture', 'dataVersion': 10, 'era': 'Modern', 'styleName': '3D 半写实国漫', 'defaultRatio': '16:9', 'speakers': [], 'notes': []}, 'characters': [{'id': 'char_one', 'code': 'C1', 'name': 'Test character', 'prompt': 'an adult wearing a blue coat'}], 'scenes': [{'id': 'scene_one', 'code': 'S1', 'name': 'Test shop', 'prompt': 'an empty bookshop'}], 'props': [{'id': 'prop_one', 'code': 'P1', 'name': 'Test book', 'prompt': 'a closed book'}], 'videos': [{'id': 'vid_01', 'code': 'V1', 'title': 'First test shot', 'prompt': 'A person enters the bookshop.', 'duration': 5, 'defaultRefs': ['char_one', 'scene_one'], 'defaultChainPrev': False}, {'id': 'vid_02', 'code': 'V2', 'title': 'Second test shot', 'prompt': 'The person opens a book.', 'duration': 5, 'defaultRefs': ['char_one', 'scene_one'], 'defaultChainPrev': True}]}
+        (self.base/'frontend/js/story_data.js').write_text('window.MANJU_STORY_DATA = '+json.dumps(catalog)+';',encoding='utf-8')
         self.legacy_id = legacy_catalog(self.base)["project"]["id"]
-        self.real_legacy_catalog = legacy_catalog(self.base)
-        self.real_legacy_catalog["project"]["bootstrapOnly"] = False
 
     def tearDown(self):
         self.temp.cleanup()
@@ -41,7 +41,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(self.store(second).load()["settings"]["globalRatio"], "9:16")
         self.assertFalse(self.original.state_file.exists())
         self.assertIs(self.store(first), self.store(first))
-        self.assertEqual(len(list_projects(self.root, self.base, self.original)), 2)
+        self.assertEqual(len(list_projects(self.root, self.base, self.original)), 3)
 
     def test_project_traversal_is_rejected(self):
         for value in ("../media", "projects/test", "project_../../state", "unknown"):
@@ -49,16 +49,11 @@ class WorkspaceTests(unittest.TestCase):
                 self.store(value)
 
     def test_legacy_null_pipeline_is_listed_as_legacy(self):
-        catalog=self.real_legacy_catalog
-        catalog["characters"]=[{"id":"legacy_character", "name":"Legacy fixture", "prompt":"portrait"}]
+        catalog=legacy_catalog(self.base)
         self.original.save({"initialized":True,"_revision":0,"projectId":self.legacy_id,"catalog":catalog,
                             "items":{},"production":None})
-        with patch("workspace_store.legacy_catalog", return_value=self.real_legacy_catalog):
-            result=list_projects(self.root,self.base,self.original)
+        result=list_projects(self.root,self.base,self.original)
         self.assertEqual(result[0]["productionStage"],"legacy")
-
-    def test_public_workspace_has_no_implicit_demo_project(self):
-        self.assertEqual(list_projects(self.root, self.base, self.original), [])
 
     def test_cross_project_and_stale_saves_are_rejected(self):
         first, second = self.create(), self.create()

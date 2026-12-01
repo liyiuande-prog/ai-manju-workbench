@@ -9,7 +9,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
-import server
+from backend import server
 
 
 class StorageAPI(unittest.TestCase):
@@ -114,7 +114,7 @@ class StorageAPI(unittest.TestCase):
     def test_failed_atomic_write_keeps_previous_state(self):
         self.save()
         old = server.STATE_FILE.read_bytes()
-        with patch("project_store.os.replace", side_effect=OSError("disk full")):
+        with patch("backend.project_store.os.replace", side_effect=OSError("disk full")):
             status, _ = self.request("POST", "/api/state", self.state)
         self.assertEqual(status, 500)
         self.assertEqual(server.STATE_FILE.read_bytes(), old)

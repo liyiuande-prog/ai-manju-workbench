@@ -5,17 +5,17 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import ai_service
-import director
-import media_runtime
-import media_store
-import production
-import production_quality
-import project_agent
-import style_presets
-import render_queue
-from project_store import ProjectStore
-from workspace_store import create_project
+from backend import ai_service
+from backend import director
+from backend import media_runtime
+from backend import media_store
+from backend import production
+from backend import production_quality
+from backend import project_agent
+from backend import style_presets
+from backend import render_queue
+from backend.project_store import ProjectStore
+from backend.workspace_store import create_project
 
 
 class DirectorTests(unittest.TestCase):

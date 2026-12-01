@@ -16,19 +16,19 @@ import zipfile
 
 from PIL import Image
 
-import ai_service
-import delivery
-import media_runtime
-import media_store
-import production
-import production_quality as q
-import project_agent
-import render_queue
-import task_store
-import server
-from comfy_progress import ProgressObserver
-from project_store import ProjectStore,StateConflict
-from workspace_store import create_project,project_store,legacy_catalog
+from backend import ai_service
+from backend import delivery
+from backend import media_runtime
+from backend import media_store
+from backend import production
+from backend import production_quality as q
+from backend import project_agent
+from backend import render_queue
+from backend import task_store
+from backend import server
+from backend.comfy_progress import ProgressObserver
+from backend.project_store import ProjectStore, StateConflict
+from backend.workspace_store import create_project, project_store, legacy_catalog
 
 
 class StudioCase(unittest.TestCase):

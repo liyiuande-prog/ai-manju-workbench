@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
-import launch
+from tools import launch
 
 
 class LauncherTests(unittest.TestCase):

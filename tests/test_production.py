@@ -9,12 +9,12 @@ import threading
 import http.client as http_client
 from unittest.mock import Mock, patch
 
-import ai_service
-import production
-from project_store import ProjectStore, StateConflict
-from workspace_store import create_project
-from workflow_adapter import compile_workflow
-import server
+from backend import ai_service
+from backend import production
+from backend.project_store import ProjectStore, StateConflict
+from backend.workspace_store import create_project
+from backend.workflow_adapter import compile_workflow
+from backend import server
 
 
 class ProductionTests(unittest.TestCase):
@@ -265,6 +265,6 @@ class ProductionTests(unittest.TestCase):
         self.assertEqual(state["production"]["durationMode"], "auto")
         # 88s is snapped cleanly to nearest 5s multiple -> 90s (18 shots)
         self.assertEqual(state["production"]["episodes"][0]["durationSeconds"], 90)
-        import project_agent
+        from backend import project_agent
         state["production"]["episodes"] = []
         project_agent.validate(state, [{"type": "production.analyze", "durationSeconds": 0, "episodeCount": 0}])

@@ -7,15 +7,15 @@ import threading
 import unittest
 from unittest.mock import patch
 
-import ai_service
-import media_store
-import production
-import project_agent
-import server
-import shot_ops
-import style_presets
-from project_store import ProjectStore
-from workspace_store import create_project, delete_project, legacy_catalog, preview_deletion, project_store
+from backend import ai_service
+from backend import media_store
+from backend import production
+from backend import project_agent
+from backend import server
+from backend import shot_ops
+from backend import style_presets
+from backend.project_store import ProjectStore
+from backend.workspace_store import create_project, delete_project, legacy_catalog, preview_deletion, project_store
 
 
 class StylePresetTests(unittest.TestCase):
@@ -62,7 +62,7 @@ class StylePresetTests(unittest.TestCase):
             self.assertIn("音乐录影带", p["styleZh"])
             self.assertIn("music video", p["styleEn"].lower())
             self.assertIn("卡拉OK字幕", p["negativeTemplates"]["characters"])
-        html_files = sorted(self.base.glob("*.html"))
+        html_files = sorted((self.base/"frontend/pages").glob("*.html"))
         self.assertGreaterEqual(len(html_files), 14)
         for page in html_files:
             self.assertIn("<option>MV 视觉风格</option>", page.read_text(encoding="utf-8"), page.name)

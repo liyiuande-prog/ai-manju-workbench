@@ -7,9 +7,9 @@ import http.client
 from unittest.mock import patch
 from types import SimpleNamespace
 
-from project_store import ProjectStore, StateConflict
-from workspace_store import create_project, project_store, preview_deletion, delete_project, list_projects, legacy_catalog
-import server
+from backend.project_store import ProjectStore, StateConflict
+from backend.workspace_store import create_project, project_store, preview_deletion, delete_project, list_projects, legacy_catalog
+from backend import server
 
 
 class ProjectDeletionTests(unittest.TestCase):
@@ -18,7 +18,8 @@ class ProjectDeletionTests(unittest.TestCase):
         self.base=Path(self.temp.name)
         self.root=self.base/"data";self.root.mkdir()
         catalog={"project":{"id":"chenmo-2014-ep01","title":"原始项目"},"characters":[],"scenes":[],"props":[],"videos":[]}
-        (self.base/"story_data.js").write_text("window.MANJU_STORY_DATA = "+json.dumps(catalog)+";",encoding="utf-8")
+        (self.base/"frontend/js").mkdir(parents=True)
+        (self.base/"frontend/js/story_data.js").write_text("window.MANJU_STORY_DATA = "+json.dumps(catalog)+";",encoding="utf-8")
         self.original=ProjectStore(self.root)
         self.original.save({"initialized":True,"_revision":0,"projectId":"chenmo-2014-ep01","catalog":catalog,"items":{}})
         (self.root/"media").mkdir();(self.root/"trash").mkdir()
@@ -90,11 +91,11 @@ class ProjectDeletionTests(unittest.TestCase):
 
     def test_legacy_cleanup_does_not_remove_workspace_or_other_projects(self):
         id,other=self.new("另一个项目")
-        folder=self.base/"production/chenmo-2014";folder.mkdir(parents=True);(folder/"prompts.txt").write_text("legacy")
+        folder=self.base/"resources/production/chenmo-2014";folder.mkdir(parents=True);(folder/"prompts.txt").write_text("legacy")
         self.pin(self.original,"legacy.png");(self.root/"media/legacy.png").write_bytes(b"legacy")
         self.remove(self.preview("chenmo-2014-ep01"))
         self.assertFalse(self.original.state_file.exists());self.assertFalse(folder.exists())
-        self.assertTrue(other.state_file.exists());self.assertTrue((self.base/"story_data.js").exists())
+        self.assertTrue(other.state_file.exists());self.assertTrue((self.base/"frontend/js/story_data.js").exists())
         self.assertEqual([p["id"] for p in list_projects(self.root,self.base,self.original)],[id])
         fresh=ProjectStore(self.root)
         with self.assertRaises(StateConflict):project_store(self.root,None,"chenmo-2014-ep01",fresh)

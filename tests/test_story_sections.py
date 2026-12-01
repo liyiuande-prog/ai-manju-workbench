@@ -8,13 +8,13 @@ import threading
 import unittest
 from unittest.mock import patch
 
-import ai_service
-import production
-import project_agent
-import server
-import story_sections
-from project_store import ProjectStore,StateConflict
-from workspace_store import create_project
+from backend import ai_service
+from backend import production
+from backend import project_agent
+from backend import server
+from backend import story_sections
+from backend.project_store import ProjectStore, StateConflict
+from backend.workspace_store import create_project
 
 
 class StoryDocumentsTests(unittest.TestCase):
@@ -26,18 +26,21 @@ class StoryDocumentsTests(unittest.TestCase):
 
     def tearDown(self):self.temp.cleanup()
 
-    def test_new_project_bundles_reference_without_using_it_as_own_story(self):
+    def test_new_project_starts_empty_without_copying_an_example(self):
         state=self.store.load();reference=story_sections.template(self.store)
-        self.assertTrue((self.store.root/'source'/'剧本.txt').is_file())
+        self.assertFalse((self.store.root/'source'/'剧本.txt').exists())
         self.assertEqual(story_sections.values(state),{'settings':'','outline':'','body':''})
         self.assertFalse(state['production']['episodes'])
-        self.assertEqual(state['storyTemplate']['sha256'],hashlib.sha256(reference['text'].encode()).hexdigest())
+        self.assertNotIn('storyTemplate',state)
+        self.assertEqual(reference['id'],'screenplay-structure-v1')
         self.assertEqual(set(reference['sections']),set(self.docs))
         second=create_project(self.root,{'title':'另一部'})
         story_sections.update(state,self.docs);self.store.save(state)
         self.assertEqual(ProjectStore(self.root/'projects'/second).load()['script'],'')
 
     def test_template_is_pinned_to_the_project_copy(self):
+        folder=self.store.root/'source';folder.mkdir()
+        (folder/'剧本.txt').write_text('故事设定：\n旧项目自有设定\n分集大纲：\n旧项目自有大纲\n剧本正文：\n旧项目自有参考',encoding='utf-8')
         reference=story_sections.template(self.store)
         with patch.object(story_sections,'TEMPLATE_PATH',self.root/'not-present.txt'):
             self.assertEqual(story_sections.template(self.store)['text'],reference['text'])
@@ -81,7 +84,8 @@ class StoryDocumentsTests(unittest.TestCase):
         self.assertEqual(state['items'],original['items']);self.assertTrue(state['production']['storyContextNeedsReview'])
 
     def test_old_clients_cannot_drop_story_documents_during_save(self):
-        state=self.store.load();story_sections.update(state,self.docs);state=self.store.save(state)
+        state=self.store.load();state['storyTemplate']={'filename':'剧本.txt','id':'legacy-reference'}
+        story_sections.update(state,self.docs);state=self.store.save(state)
         state.pop('storySections');state.pop('storyTemplate');state['catalog']['project']['summary']='旧页面编辑'
         saved=self.store.save(state)
         self.assertEqual(saved['storySections']['outline'],self.docs['outline'])
@@ -119,7 +123,7 @@ class StoryDocumentsTests(unittest.TestCase):
                 conn=HTTPConnection('127.0.0.1',http.server_port,timeout=5)
                 conn.request('GET','/api/story/template?projectId='+self.pid)
                 resp=conn.getresponse();body=json.loads(resp.read());conn.close()
-                self.assertEqual(resp.status,200);self.assertEqual(body['filename'],'剧本.txt')
+                self.assertEqual(resp.status,200);self.assertEqual(body['filename'],'创作结构说明.txt')
                 self.assertEqual(set(body['sections']),set(self.docs))
             finally:http.shutdown();http.server_close();thread.join(2)
 
