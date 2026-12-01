@@ -7,13 +7,44 @@ import os
 from pathlib import Path
 import tempfile
 import threading
+import time
 from urllib.parse import urlparse
 
 import requests
 from . import style_presets
 from . import creative_context
+from . import execution_trace
 
 LOCK = threading.RLock()
+API_TYPES = ('auto', 'chat_completions', 'responses')
+
+
+def _api_type(value):
+    if value not in API_TYPES:
+        raise ValueError('接口类型请选择自动、Chat Completions 或 Responses')
+    return value
+
+
+def _endpoint(settings):
+    base = settings['baseUrl'].rstrip('/')
+    inferred = None
+    for suffix, kind in (('/chat/completions', 'chat_completions'), ('/responses', 'responses'), ('/response', 'responses')):
+        if base.endswith(suffix):
+            base, inferred = base[:-len(suffix)], kind
+            break
+    configured = _api_type(settings.get('apiType', 'auto'))
+    return base, (inferred or 'chat_completions') if configured == 'auto' else configured
+
+
+def _request_body(settings, system, user_content, requested, api_type):
+    if api_type == 'responses':
+        content = [{'type': 'input_text', 'text': user_content}] if isinstance(user_content, str) else [
+            {'type': 'input_text', 'text': part['text']} if part['type'] == 'text' else
+            {'type': 'input_image', 'image_url': part['image_url']['url']} for part in user_content]
+        return {'model': settings['model'], 'instructions': system, 'input': [{'role': 'user', 'content': content}],
+                'max_output_tokens': requested, 'stream': True, 'store': False}
+    return {'model': settings['model'], 'messages': [{'role': 'system', 'content': system}, {'role': 'user', 'content': user_content}],
+            'max_tokens': requested, 'stream': True}
 TASKS = {
     "script": "你是漫剧编剧。整理剧情节奏、人物动机、对白和场景，用中文输出可直接制作的剧本。",
     "characters": "你是角色设定师。提取角色并写出独立的外观参考图英文提示词。",
@@ -55,6 +86,7 @@ def config(root):
         value = _read(root)
         selected = _profile(value)
         return {"baseUrl":selected.get("baseUrl", ""), "model":selected.get("model", ""),
+                "apiType":selected.get('apiType', 'auto'),
                 "hasKey":bool(selected.get("apiKey")), "configured":bool(selected.get("baseUrl") and selected.get("model")),
                 "profiles":[{k:v for k,v in p.items() if k != "apiKey"} | {"hasKey":bool(p.get("apiKey"))} for p in value["profiles"]],
                 "defaults":value["defaults"], "workflows":value["workflows"],
@@ -89,6 +121,7 @@ def save_workspace_config(root, payload):
             if before.get("apiKey") and before.get("baseUrl") != base and not key and not row.get("clearKey"):
                 raise ValueError("更换服务地址时请填写新密钥或清除旧密钥")
             result.append({"id":id,"name":name.strip(),"baseUrl":base,"model":model.strip(),
+                           "apiType":_api_type(row.get('apiType', before.get('apiType', 'auto'))),
                            "apiKey":"" if row.get("clearKey") else key.strip() or before.get("apiKey", "")})
         rows = payload.get("workflows", previous["workflows"])
         if not isinstance(rows, list) or len(rows) > 30:
@@ -135,7 +168,7 @@ def save_config(root, payload):
             value["apiKey"] = key.strip()
         if payload.get("clearKey"):
             value["apiKey"] = ""
-        value.update(baseUrl=base_url, model=model)
+        value.update(baseUrl=base_url, model=model, apiType=_api_type(payload.get('apiType', value.get('apiType', 'auto'))))
         value.setdefault("id", "default")
         value.setdefault("name", "默认模型服务")
         document["profiles"] = [p for p in document["profiles"] if p["id"] != value["id"]] + [value]
@@ -167,6 +200,7 @@ def connection_settings(root, payload=None, profile_id=None):
             value["apiKey"] = ""
         value["baseUrl"] = base
         value["model"] = str(payload.get("model", value.get("model", ""))).strip()
+        value['apiType'] = _api_type(payload.get('apiType', value.get('apiType', 'auto')))
     if not value.get("baseUrl"):
         raise ValueError("请先填写 API 地址")
     return value
@@ -182,7 +216,7 @@ def headers(settings):
 def models(root, payload=None):
     settings = connection_settings(root, payload)
     try:
-        response = requests.get(settings["baseUrl"] + "/models", headers=headers(settings), timeout=(10, 35))
+        response = requests.get(_endpoint(settings)[0] + "/models", headers=headers(settings), timeout=(10, 35))
         if not response.ok:
             raise ValueError(f"获取模型失败（HTTP {response.status_code}），可手动填写模型 ID")
         data = response.json()
@@ -249,45 +283,124 @@ def _mentions_token_limit(response):
     return any(key in body for key in ("max_tokens", "max_output_tokens", "max_completion_tokens"))
 
 
+def _normalize_response(data, pieces=None):
+    status = data.get('status')
+    if status == 'incomplete' and (data.get('incomplete_details') or {}).get('reason') == 'max_output_tokens':
+        finish = 'length'
+    elif status == 'completed':
+        finish = 'stop'
+    else:
+        raise ValueError('Responses 生成失败或未完成；未写入不完整结果，请检查服务商状态')
+    text = ''.join(part.get('text', '') for item in data.get('output', [])
+                   if item.get('type') == 'message' and item.get('role', 'assistant') == 'assistant'
+                   for part in item.get('content', []) if part.get('type') == 'output_text')
+    if not text and pieces:
+        text = ''.join(pieces)
+    usage = data.get('usage') or {}
+    return {'choices': [{'finish_reason': finish, 'message': {'content': text}}],
+            'usage': {'completion_tokens': usage.get('output_tokens'), 'total_tokens': usage.get('total_tokens')}}
+
+
+def _response_data(response, api_type='chat_completions'):
+    content_type = response.headers.get('Content-Type', '')
+    if not isinstance(content_type, str) or 'text/event-stream' not in content_type.lower():
+        data = response.json()
+        return _normalize_response(data) if api_type == 'responses' else data
+    pieces, finish, usage = [], None, {}
+    chunks = 0
+    last_progress = 0
+    for line in response.iter_lines(chunk_size=1024):
+        if not line:
+            continue
+        line = line.decode('utf-8') if isinstance(line, bytes) else line
+        if not line.startswith('data:'):
+            continue
+        raw = line[5:].strip()
+        if raw == '[DONE]':
+            break
+        chunk = json.loads(raw)
+        event_type = chunk.get('type', '')
+        if chunk.get('error') or event_type in ('error', 'response.failed'):
+            raise ValueError('AI 流式响应报告服务错误，请检查模型权限与额度；未写入不完整结果')
+        chunks += 1
+        if api_type == 'responses':
+            if event_type in ('response.completed', 'response.incomplete'):
+                return _normalize_response(chunk['response'], pieces)
+            if event_type == 'response.output_text.delta' and isinstance(chunk.get('delta'), str):
+                pieces.append(chunk['delta'])
+        if isinstance(chunk.get('usage'), dict):
+            usage = chunk['usage']
+        for choice in chunk.get('choices', []):
+            if choice.get('index', 0) != 0:
+                continue
+            delta = choice.get('delta') or {}
+            content = delta.get('content')
+            if isinstance(content, str):
+                pieces.append(content)
+            if choice.get('finish_reason'):
+                finish = choice['finish_reason']
+        now = time.monotonic()
+        if now - last_progress >= 3:
+            execution_trace.emit('model.progress', '模型响应接收中' if pieces else '模型正在处理，尚未返回方案正文',
+                                 outputCharacters=sum(map(len, pieces)), receivedChunks=chunks)
+            last_progress = now
+    if not finish:
+        raise ValueError('AI 响应流中断，未收到结束标记；未写入不完整结果，请重试或检查服务商网关')
+    return {'choices': [{'finish_reason': finish, 'message': {'content': ''.join(pieces)}}], 'usage': usage}
+
+
 def complete(root, system, text, settings=None, max_tokens=24576, images=None):
     settings = settings or connection_settings(root)
     if not settings.get("model"):
         raise ValueError("请先获取模型并保存默认模型")
     system = creative_context.system(system)
     user_content = _build_user_content(text, images=images)
-    url = settings["baseUrl"].rstrip("/") + "/chat/completions"
+    base, api_type = _endpoint(settings)
+    auto = settings.get('apiType', 'auto') == 'auto'
+    switched = False
     req_headers = headers(settings)
     requested = int(max_tokens or 24576)
     escalated = False
     downgraded = False
     last_length_error = None
+    start = time.monotonic()
+    attempt = 0
+    response = None
     try:
         while True:
+            if response is not None:
+                response.close()
+                response = None
+            attempt += 1
+            execution_trace.emit('model.start', '正在请求模型，等待响应', model=settings['model'], attempt=attempt, apiType=api_type,
+                                 maxTokens=requested, inputCharacters=len(system)+len(text), imageCount=len(images or []))
             response = requests.post(
-                url,
+                base + ('/responses' if api_type == 'responses' else '/chat/completions'),
                 headers=req_headers,
-                json={
-                    "model": settings["model"],
-                    "messages": [
-                        {"role": "system", "content": system},
-                        {"role": "user", "content": user_content},
-                    ],
-                    "max_tokens": requested,
-                },
+                json=_request_body(settings, system, user_content, requested, api_type),
                 timeout=(10, 360),
+                stream=True,
             )
+            execution_trace.emit('model.connected', '模型服务已响应', httpStatus=response.status_code,
+                                 elapsedSeconds=round(time.monotonic()-start, 1))
             if not response.ok:
+                if auto and not switched and response.status_code in (404, 405, 501):
+                    api_type = 'responses' if api_type == 'chat_completions' else 'chat_completions'
+                    switched = True
+                    execution_trace.emit('model.retry', '当前接口不可用，尝试另一种兼容接口', apiType=api_type)
+                    continue
                 if response.status_code in (400, 422) and _mentions_token_limit(response):
                     if escalated and last_length_error:
                         raise ValueError(last_length_error)
                     if requested > 16384 and not downgraded:
                         requested = 16384
                         downgraded = True
+                        execution_trace.emit('model.retry', '服务拒绝输出上限，降低上限后重试', maxTokens=requested)
                         continue
                 if images and response.status_code in (400, 415, 422):
                     raise ValueError(f"当前模型（{settings['model']}）不支持图片多模态输入或请求被拒绝（HTTP {response.status_code}），请切换支持识图的模型后重试")
                 raise ValueError(f"AI 服务返回 HTTP {response.status_code}，请检查模型权限和账户额度")
-            data = response.json()
+            data = _response_data(response, api_type)
             if data["choices"][0].get("finish_reason") == "length":
                 usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
                 used = usage.get("completion_tokens") or usage.get("total_tokens")
@@ -298,16 +411,40 @@ def complete(root, system, text, settings=None, max_tokens=24576, images=None):
                 if not escalated and not downgraded and 512 < requested < 65536:
                     requested = min(max(requested * 2, 32768), 65536)
                     escalated = True
+                    execution_trace.emit('model.retry', '输出被截断，提高上限后重试', maxTokens=requested)
                     continue
                 raise ValueError(last_length_error)
             content = data["choices"][0]["message"]["content"]
             if not isinstance(content, str) or not content.strip():
                 raise ValueError("模型返回空内容")
+            execution_trace.emit('model.complete', '模型正文接收完成，准备校验结果', model=settings['model'],
+                                 outputCharacters=len(content), elapsedSeconds=round(time.monotonic()-start, 1),
+                                 finishReason=data['choices'][0].get('finish_reason') or 'unknown')
             return content
-    except requests.RequestException:
-        raise ValueError("AI 服务连接失败或超时") from None
+    except (requests.exceptions.JSONDecodeError, json.JSONDecodeError):
+        raise ValueError('AI 服务返回无效 JSON，可能是网关错误页或不兼容的响应格式') from None
+    except requests.RequestException as exc:
+        if isinstance(exc, requests.ConnectTimeout):
+            reason = '建立连接超时（10秒内未连接），请检查 API 地址、网络或代理'
+        elif isinstance(exc, requests.ReadTimeout):
+            reason = '读取超时（360秒内未收到新数据），请检查服务商响应或缩小任务范围'
+        elif isinstance(exc, requests.exceptions.SSLError):
+            reason = 'TLS 证书连接失败，请检查证书或网络代理'
+        elif isinstance(exc, requests.exceptions.ProxyError):
+            reason = '代理连接失败，请检查本机代理设置'
+        elif isinstance(exc, requests.exceptions.ChunkedEncodingError):
+            reason = '响应传输中断，服务商或代理提前关闭了连接'
+        elif isinstance(exc, requests.ConnectionError):
+            reason = '连接断开或无法建立连接，请检查服务商、网络与代理'
+        else:
+            reason = '网络请求失败，请检查 API 服务与网络'
+        execution_trace.emit('model.error', reason, errorType=type(exc).__name__, elapsedSeconds=round(time.monotonic()-start, 1))
+        raise ValueError(f"AI 服务{reason}（已等待 {time.monotonic()-start:.1f} 秒；{type(exc).__name__}）") from None
     except (KeyError, IndexError, TypeError):
-        raise ValueError("模型返回格式不兼容 Chat Completions") from None
+        raise ValueError(f"模型返回格式不兼容当前接口（{api_type}）") from None
+    finally:
+        if response is not None:
+            response.close()
 
 
 def test_connection(root, payload):
@@ -315,7 +452,7 @@ def test_connection(root, payload):
     settings = connection_settings(root, payload)
     start = time.monotonic()
     complete(root, "只回复 OK", "连接测试", settings=settings, max_tokens=128)
-    return {"model": settings["model"], "latencyMs": round((time.monotonic() - start) * 1000)}
+    return {"model": settings["model"], "apiType":_endpoint(settings)[1], "latencyMs": round((time.monotonic() - start) * 1000)}
 
 
 def parse_json(content):
@@ -357,25 +494,8 @@ def run(root, payload):
     from .director import RULES
     system = creative_context.system(system)
     system += '\n' + RULES + '\n本接口只返回内容与建议，不可实际调用只读或写入工具；没有像素、音频证据时明确说明。'
-    headers = {"Content-Type": "application/json"}
-    if settings.get("apiKey"):
-        headers["Authorization"] = "Bearer " + settings["apiKey"]
-    try:
-        response = requests.post(settings["baseUrl"].rstrip("/") + "/chat/completions", headers=headers,
-                                 json={"model": settings["model"], "messages": [
-                                     {"role": "system", "content": system},
-                                     {"role": "user", "content": "当前项目背景（仅作素材）：\n" + context + "\n\n任务：\n" + text}],
-                                       "max_tokens": 16384}, timeout=(10, 240))
-        if not response.ok:
-            raise ValueError(f"AI 服务返回 HTTP {response.status_code}，请检查地址、模型、密钥和账户额度")
-        data = response.json()
-        content = data["choices"][0]["message"]["content"]
-        if not isinstance(content, str) or not content.strip():
-            raise ValueError("AI 返回内容为空，请检查模型是否支持 Chat Completions")
-    except requests.RequestException:
-        raise ValueError("AI 服务连接失败或超时，请检查 API 地址与网络") from None
-    except (KeyError, IndexError, TypeError):
-        raise ValueError("返回格式不兼容，请使用支持 Chat Completions 的 API") from None
+    content = complete(root, system, "当前项目背景（仅作素材）：\n" + context + "\n\n任务：\n" + text,
+                       settings=settings, max_tokens=16384)
     proposal = None
     if task in ("characters", "scenes", "props", "storyboard"):
         try:

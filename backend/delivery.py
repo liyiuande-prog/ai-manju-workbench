@@ -2,6 +2,7 @@
 import copy
 import hashlib
 import json
+import math
 from pathlib import Path
 import threading
 import uuid
@@ -15,20 +16,35 @@ from . import subtitle_timing
 
 LOCK=threading.RLock()
 LIVE=set()
+INFLIGHT={}
 
 
-def selected(state,episode_id=None):
+class DeliveryBlocked(ValueError):
+    def __init__(self,issues):
+        self.issues=issues
+        super().__init__(f'有 {len(issues)} 个镜头暂时无法导出，请处理问题列表后重试')
+
+
+def selected(state,episode_id=None,root=None):
     if episode_id and not any(ep['id']==episode_id for ep in (state.get('production') or {}).get('episodes',[])):raise ValueError('分集不属于当前项目')
     videos=[v for v in state['catalog']['videos'] if not episode_id or v.get('episodeId')==episode_id]
-    result=[]
+    result=[];issues=[]
     for c in videos:
         item=state.get('items',{}).get(c['id'],{});v=quality.active(item)
-        if not v or not v.get('localUrl'):raise ValueError(f"镜头 {c.get('code',c['id'])} 尚未生成")
-        if not quality.usable(item):raise ValueError(f"镜头 {c.get('code',c['id'])} 尚未审核通过或需要复核")
-        duration=float((v.get('media') or {}).get('duration') or item.get('durationOverride') or c.get('duration') or 5)
-        trim=v.get('trim') or {'in':0,'out':duration}
-        if not 0<=trim['in']<trim['out']<=duration+0.05:raise ValueError('所选视频裁切范围无效')
+        reason=None
+        if not v or not v.get('localUrl'):reason='尚未生成'
+        elif not quality.usable(item):reason='尚未审核通过或需要复核'
+        else:
+            try:
+                duration=float((v.get('media') or {}).get('duration') or item.get('durationOverride') or c.get('duration') or 5)
+                trim=v.get('trim') or {'in':0,'out':duration}
+                if not math.isfinite(duration) or not 0<=trim['in']<trim['out']<=duration+0.05:reason='所选视频裁切范围无效'
+                elif root is not None and not media_store.resolve(root,v['localUrl']).is_file():reason='本地媒体文件缺失，请恢复素材或重新生成'
+            except (TypeError,ValueError,KeyError):reason='媒体地址、时长或裁切范围无效'
+        if reason:
+            issues.append({'cardId':c['id'],'code':c.get('code',c['id']),'title':c.get('title') or c.get('name') or c['id'],'reason':reason});continue
         result.append({'card':c,'version':v,'trim':trim,'duration':trim['out']-trim['in']})
+    if issues:raise DeliveryBlocked(issues)
     if not result:raise ValueError('本集没有可交付镜头')
     return result
 
@@ -102,12 +118,17 @@ def _start(root,store,payload):
     state=store.load();store._check_revision(state,payload.get('revision'))
     kind=payload.get('kind')
     if kind not in ('package','roughcut','subtitles'):raise ValueError('导出类型无效')
-    rows=selected(state,payload.get('episodeId')) if kind!='package' else []
+    episode_id=payload.get('episodeId') if kind!='package' else None
+    key=(str(store.root.resolve()),kind,episode_id,state['_revision'])
+    with LOCK:
+        existing=INFLIGHT.get(key)
+        if existing in LIVE:return {'taskId':existing,'reused':True}
+    rows=selected(state,episode_id,root=root) if kind!='package' else []
     if kind=='roughcut':media_runtime.ffmpeg()
     id='delivery_'+uuid.uuid4().hex
-    record={'kind':kind,'status':'running','message':'正在准备导出','episodeId':payload.get('episodeId'),'sourceRevision':state['_revision']}
+    record={'kind':kind,'status':'running','message':'正在准备导出','episodeId':episode_id,'sourceRevision':state['_revision']}
     task_store.write(store,id,record)
-    with LOCK:LIVE.add(id)
+    with LOCK:LIVE.add(id);INFLIGHT[key]=id
     def work():
         folder=store.root/'deliveries'/id
         try:
@@ -147,15 +168,27 @@ def _start(root,store,payload):
         except Exception as exc:
             record.update(status='error',message=str(exc) if isinstance(exc,ValueError) else '导出失败，请检查本地磁盘与媒体文件')
         finally:
-            task_store.write(store,id,record)
-            with LOCK:LIVE.discard(id)
-    threading.Thread(target=work,daemon=True,name='manju-delivery').start()
-    return {'taskId':id}
+            try:task_store.write(store,id,record)
+            finally:
+                with LOCK:
+                    LIVE.discard(id)
+                    if INFLIGHT.get(key)==id:INFLIGHT.pop(key,None)
+    try:threading.Thread(target=work,daemon=True,name='manju-delivery').start()
+    except Exception:
+        with LOCK:LIVE.discard(id);INFLIGHT.pop(key,None)
+        record.update(status='error',message='无法启动导出，请稍后重试');task_store.write(store,id,record)
+        raise ValueError(record['message']) from None
+    return {'taskId':id,'reused':False}
 
 
 def status(store,id):
     value=task_store.read(store,id)
     if not value or not id.startswith('delivery_'):raise ValueError('导出任务不存在')
+    return task_status(value)
+
+
+def task_status(value):
+    value=dict(value);id=value['id']
     if value['status']=='running' and id not in LIVE:
         value.update(status='interrupted',message='导出被中断，请重新发起；原项目数据已保留')
     return value

@@ -1,6 +1,24 @@
 (function () {
   "use strict";
-  let E, U, draft, section = "defaults", selected = "", workflowId = "", loading = false;
+  let E, U, draft, section = "defaults", selected = "", workflowId = "", loading = false, saving=false, editVersion=0, savedVersion=0;
+  const clone=value=>JSON.parse(JSON.stringify(value));
+  function touch(){editVersion++;}
+  function acceptSaved(result,sent,version){
+    if(editVersion===version){draft=result;savedVersion=version;refresh();return;}
+    // Keep later additions, removals and edits. Consume only credentials just saved.
+    for(const p of draft.profiles){
+      const submitted=sent.profiles.find(row=>row.id===p.id),saved=result.profiles.find(row=>row.id===p.id);
+      if(!submitted||!saved)continue;
+      p.hasKey=saved.hasKey;
+      if(p.apiKey===submitted.apiKey)delete p.apiKey;
+      if(p.clearKey===submitted.clearKey)delete p.clearKey;
+    }
+    savedVersion=version;
+    const key=document.querySelector?.('[data-profile-field="apiKey"]');
+    if(key&&profile())key.value=profile().apiKey||'';
+    const clear=document.querySelector?.('[data-profile-field="clearKey"]');
+    if(clear&&profile())clear.checked=!!profile().clearKey;
+  }
   const presets = [["自定义兼容服务", ""], ["OpenAI", "https://api.openai.com/v1"], ["DeepSeek", "https://api.deepseek.com/v1"], ["OpenRouter", "https://openrouter.ai/api/v1"], ["Ollama 本地", "http://127.0.0.1:11434/v1"], ["LM Studio 本地", "http://127.0.0.1:1234/v1"]];
   const id = prefix => `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2,7)}`;
   const esc = value => U.e(value ?? "");
@@ -16,7 +34,7 @@
   }
   function providers() {
     const p = profile();
-    return `<div class="settings-section-title"><span class="eyebrow">MODEL PROVIDERS</span><h2>模型服务</h2><p>可保存不同服务与模型的组合，按需切换 Agent。支持 Chat Completions 兼容接口。</p></div><div class="settings-master-detail"><div class="settings-item-list">${draft.profiles.map(p=>`<button type="button" class="settings-item ${selected===p.id?"active":""}" data-profile-select="${esc(p.id)}"><strong>${esc(p.name)}</strong><small>${esc(p.model)}</small></button>`).join("")}<button type="button" class="btn-secondary" data-profile-add>＋ 添加模型服务</button></div><div class="settings-detail">${p?`<div class="form-columns"><label class="form-field">显示名称<input data-profile-field="name" value="${esc(p.name)}" maxlength="100"></label><label class="form-field">快速填写地址<select data-provider-preset>${options(presets.map(([n,v])=>[v,n]),"")}</select></label></div><label class="form-field">API Base URL<input data-profile-field="baseUrl" type="url" value="${esc(p.baseUrl)}" placeholder="https://your-provider.com/v1" autocomplete="off"></label><label class="form-field">API Key<input data-profile-field="apiKey" type="password" value="${esc(p.apiKey || "")}" placeholder="${p.hasKey?"已保存 · 留空保留原密钥":"本地免密服务可留空"}" autocomplete="new-password"></label><label class="mini-check"><input type="checkbox" data-profile-field="clearKey" ${p.clearKey?"checked":""}>清除已保存密钥</label><label class="form-field">模型 ID<input data-profile-field="model" value="${esc(p.model)}" placeholder="填写服务商提供的准确模型 ID" list="provider-model-list"><datalist id="provider-model-list"></datalist></label><div class="form-actions"><button type="button" class="btn-secondary" data-provider-models>获取模型列表</button><button type="button" class="btn-secondary" data-provider-test>测试连接</button><button type="button" class="btn-ghost-sm" data-profile-remove>移除此配置</button></div><p class="form-hint">测试使用当前填写的配置，会发送一条简短请求。更换服务地址后请重新填写密钥或清除旧密钥。</p>`:`<div class="settings-blank">添加第一个模型服务，连接你的云端或本地模型。</div>`}</div></div>`;
+    return `<div class="settings-section-title"><span class="eyebrow">MODEL PROVIDERS</span><h2>模型服务</h2><p>可保存不同服务与模型的组合，按需切换 Agent。支持 Chat Completions 与 Responses 兼容接口。</p></div><div class="settings-master-detail"><div class="settings-item-list">${draft.profiles.map(p=>`<button type="button" class="settings-item ${selected===p.id?"active":""}" data-profile-select="${esc(p.id)}"><strong>${esc(p.name)}</strong><small>${esc(p.model)}</small></button>`).join("")}<button type="button" class="btn-secondary" data-profile-add>＋ 添加模型服务</button></div><div class="settings-detail">${p?`<div class="form-columns"><label class="form-field">显示名称<input data-profile-field="name" value="${esc(p.name)}" maxlength="100"></label><label class="form-field">快速填写地址<select data-provider-preset>${options(presets.map(([n,v])=>[v,n]),"")}</select></label></div><label class="form-field">API Base URL<input data-profile-field="baseUrl" type="url" value="${esc(p.baseUrl)}" placeholder="https://your-provider.com/v1" autocomplete="off"></label><label class="form-field">接口类型<select data-profile-field="apiType">${options([["auto","自动兼容"],["chat_completions","Chat Completions"],["responses","Responses"]],p.apiType||"auto")}</select></label><label class="form-field">API Key<input data-profile-field="apiKey" type="password" value="${esc(p.apiKey || "")}" placeholder="${p.hasKey?"已保存 · 留空保留原密钥":"本地免密服务可留空"}" autocomplete="new-password"></label><label class="mini-check"><input type="checkbox" data-profile-field="clearKey" ${p.clearKey?"checked":""}>清除已保存密钥</label><label class="form-field">模型 ID<input data-profile-field="model" value="${esc(p.model)}" placeholder="填写服务商提供的准确模型 ID" list="provider-model-list"><datalist id="provider-model-list"></datalist></label><div class="form-actions"><button type="button" class="btn-secondary" data-provider-models>获取模型列表</button><button type="button" class="btn-secondary" data-provider-test>测试连接</button><button type="button" class="btn-ghost-sm" data-profile-remove>移除此配置</button></div><p class="form-hint">测试使用当前填写的配置，会发送一条简短请求。更换服务地址后请重新填写密钥或清除旧密钥。</p>`:`<div class="settings-blank">添加第一个模型服务，连接你的云端或本地模型。</div>`}</div></div>`;
   }
   function workflows() {
     const w = draft.workflows.find(w=>w.id===workflowId);
@@ -24,16 +42,17 @@
   }
   function render() {
     if (!draft) return '<p class="form-hint">正在读取模型设置…</p>';
-    return `<div class="settings-shell"><aside class="settings-rail"><div class="settings-brand"><span>◈</span><strong>工作台设置</strong><small>你的模型与生成环境</small></div><nav aria-label="设置分类">${[["defaults","默认分工","01"],["providers","模型服务","02"],["workflows","ComfyUI 工作流","03"]].map(([id,label,n])=>`<button type="button" data-settings-section="${id}" class="${section===id?"active":""}"><span>${n}</span>${label}</button>`).join("")}</nav><p>连接一次<br>在所有项目中复用</p></aside><div class="settings-content"><button type="button" class="dialog-close settings-dismiss" data-close-dialog aria-label="关闭工作台设置">×</button><div class="settings-scroll">${section==="providers"?providers():section==="workflows"?workflows():defaults()}</div><footer class="settings-footer"><p id="settings-feedback" role="status" aria-live="polite">修改后点击保存，在下次任务中使用。</p><button type="button" class="btn-primary" data-save-workspace-settings>保存设置</button></footer></div></div>`;
+    return `<div class="settings-shell"><aside class="settings-rail"><div class="settings-brand"><span>◈</span><strong>工作台设置</strong><small>你的模型与生成环境</small></div><nav aria-label="设置分类">${[["defaults","默认分工","01"],["providers","模型服务","02"],["workflows","ComfyUI 工作流","03"]].map(([id,label,n])=>`<button type="button" data-settings-section="${id}" class="${section===id?"active":""}"><span>${n}</span>${label}</button>`).join("")}</nav><p>连接一次<br>在所有项目中复用</p></aside><div class="settings-content"><button type="button" class="dialog-close settings-dismiss" data-close-dialog aria-label="关闭工作台设置">×</button><div class="settings-scroll">${section==="providers"?providers():section==="workflows"?workflows():defaults()}</div><footer class="settings-footer"><p id="settings-feedback" role="status" aria-live="polite">修改后点击保存，在下次任务中使用。</p><button type="button" class="btn-primary" data-save-workspace-settings ${saving?"disabled":""}>保存设置</button></footer></div></div>`;
   }
   function refresh() { const el=document.getElementById("workspace-settings-content"); if(el)el.innerHTML=render(); }
   async function open() {
     const dialog=document.getElementById("workspace-settings-dialog");
     if (!dialog.open) dialog.showModal();
+    if(draft&&(saving||editVersion!==savedVersion)){refresh();message('已保留未保存的设置，请检查后保存。');return;}
     if (loading) return;
     loading=true;
     document.getElementById("workspace-settings-content").innerHTML='<div class="settings-loading">正在读取工作台设置…</div>';
-    try { draft=await U.api("/api/ai/config");if(!draft.comfyConfigured && E.hasActiveProject)draft.comfyUrl=E.state.settings.comfyUrl || draft.comfyUrl; selected=draft.profiles[0]?.id || "";workflowId=draft.workflows[0]?.id || "";refresh(); }
+    try { draft=await U.api("/api/ai/config");if(!draft.comfyConfigured && E.hasActiveProject)draft.comfyUrl=E.state.settings.comfyUrl || draft.comfyUrl; selected=draft.profiles[0]?.id || "";workflowId=draft.workflows[0]?.id || "";editVersion=savedVersion=0;refresh(); }
     catch(error) { document.getElementById("workspace-settings-content").innerHTML=`<div class="settings-loading"><p role="alert">${esc(error.message)}</p><button class="btn-secondary" data-settings-retry>重试</button><button class="btn-secondary" data-close-dialog>关闭</button></div>`; }
     finally {loading=false;}
   }
@@ -42,15 +61,15 @@
     document.body.insertAdjacentHTML("beforeend", '<dialog id="workspace-settings-dialog" class="studio-dialog workspace-settings-dialog" aria-label="工作台设置"><div id="workspace-settings-content"></div></dialog>');
     document.addEventListener("input", event=>{
       const t=event.target;
-      if(t.dataset.profileField && profile())profile()[t.dataset.profileField]=t.type==="checkbox"?t.checked:t.value;
-      if(t.hasAttribute("data-comfy-url"))draft.comfyUrl=t.value;
-      if(t.dataset.workflowField){const w=draft.workflows.find(w=>w.id===workflowId);w[t.dataset.workflowField]=t.value;}
+      if(t.dataset.profileField && profile()){profile()[t.dataset.profileField]=t.type==="checkbox"?t.checked:t.value;touch();}
+      if(t.hasAttribute("data-comfy-url")){draft.comfyUrl=t.value;touch();}
+      if(t.dataset.workflowField){const w=draft.workflows.find(w=>w.id===workflowId);w[t.dataset.workflowField]=t.value;touch();}
     });
     document.addEventListener("change", async event=>{
       const t=event.target;
-      if(t.dataset.default)draft.defaults[t.dataset.default]=t.value;
-      if(t.hasAttribute("data-provider-preset") && t.value){profile().baseUrl=t.value;refresh();}
-      if(t.dataset.bindingField){const w=draft.workflows.find(w=>w.id===workflowId),b=w.bindings[Number(t.closest("[data-binding]").dataset.binding)];b[t.dataset.bindingField]=t.dataset.bindingField==="slot"?Number(t.value):t.value;if(t.dataset.bindingField==="node")b.input=Object.keys(w.graph[b.node].inputs)[0];if(b.source==="reference")b.slot=b.slot||1;refresh();}
+      if(t.dataset.default){draft.defaults[t.dataset.default]=t.value;touch();}
+      if(t.hasAttribute("data-provider-preset") && t.value){profile().baseUrl=t.value;touch();refresh();}
+      if(t.dataset.bindingField){const w=draft.workflows.find(w=>w.id===workflowId),b=w.bindings[Number(t.closest("[data-binding]").dataset.binding)];b[t.dataset.bindingField]=t.dataset.bindingField==="slot"?Number(t.value):t.value;if(t.dataset.bindingField==="node")b.input=Object.keys(w.graph[b.node].inputs)[0];if(b.source==="reference")b.slot=b.slot||1;touch();refresh();}
       if(t.id==="workflow-file" && t.files[0]){
         try {
           if(t.files[0].size>6*1024*1024)throw new Error("工作流文件不能超过6MB");
@@ -58,7 +77,7 @@
           if(!graph || Array.isArray(graph) || !Object.keys(graph).length || Object.values(graph).some(n=>!n?.class_type || !n.inputs))throw new Error("请从 ComfyUI 导出 API 格式 JSON，当前文件不是 API 节点图");
           const nodes=Object.entries(graph), prompt=nodes.find(([,n])=>n.class_type==="CLIPTextEncode" && typeof n.inputs.text==="string") || nodes.find(([,n])=>Object.values(n.inputs).some(v=>typeof v==="string"));
           const output=nodes.find(([,n])=>/SaveImage|VideoCombine|SaveVideo/i.test(n.class_type)) || nodes.at(-1);
-          workflowId=id("workflow");
+          workflowId=id("workflow");touch();
           draft.workflows.push({id:workflowId,name:t.files[0].name.replace(/\.json$/i,""),kind:"image",graph,outputNode:output[0],bindings:prompt?[{source:"prompt",node:prompt[0],input:Object.keys(prompt[1].inputs).find(k=>typeof prompt[1].inputs[k]==="string")}]:[]});
           refresh();message("已导入，请检查用途、输出节点和输入绑定后保存。");
         }catch(error){message(error.message,true);}
@@ -69,21 +88,23 @@
       if(t.hasAttribute("data-settings-retry")){await open();return;}
       if(t.dataset.settingsSection){section=t.dataset.settingsSection;refresh();return;}
       if(t.dataset.profileSelect){selected=t.dataset.profileSelect;refresh();return;}
-      if(t.hasAttribute("data-profile-add")){selected=id("model");draft.profiles.push({id:selected,name:"新模型服务",baseUrl:"",model:"",apiKey:""});if(draft.profiles.length===1)draft.defaults.agent=selected;refresh();return;}
-      if(t.hasAttribute("data-profile-remove")){draft.profiles=draft.profiles.filter(p=>p.id!==selected);if(draft.defaults.agent===selected)draft.defaults.agent=draft.profiles[0]?.id||"";selected=draft.profiles[0]?.id||"";refresh();return;}
+      if(t.hasAttribute("data-profile-add")){touch();selected=id("model");draft.profiles.push({id:selected,name:"新模型服务",baseUrl:"",model:"",apiKey:"",apiType:"auto"});if(draft.profiles.length===1)draft.defaults.agent=selected;refresh();return;}
+      if(t.hasAttribute("data-profile-remove")){touch();draft.profiles=draft.profiles.filter(p=>p.id!==selected);if(draft.defaults.agent===selected)draft.defaults.agent=draft.profiles[0]?.id||"";selected=draft.profiles[0]?.id||"";refresh();return;}
       if(t.dataset.workflowSelect){workflowId=t.dataset.workflowSelect;refresh();return;}
-      if(t.hasAttribute("data-workflow-remove")){draft.workflows=draft.workflows.filter(w=>w.id!==workflowId);for(const kind of ["image","video"])if(draft.defaults[kind]===workflowId)draft.defaults[kind]="builtin-"+kind;workflowId=draft.workflows[0]?.id||"";refresh();return;}
-      if(t.hasAttribute("data-binding-add")){const w=draft.workflows.find(w=>w.id===workflowId),node=Object.keys(w.graph)[0];w.bindings.push({source:"prompt",node,input:Object.keys(w.graph[node].inputs)[0]});refresh();return;}
-      if(t.hasAttribute("data-binding-remove")){draft.workflows.find(w=>w.id===workflowId).bindings.splice(Number(t.dataset.bindingRemove),1);refresh();return;}
+      if(t.hasAttribute("data-workflow-remove")){touch();draft.workflows=draft.workflows.filter(w=>w.id!==workflowId);for(const kind of ["image","video"])if(draft.defaults[kind]===workflowId)draft.defaults[kind]="builtin-"+kind;workflowId=draft.workflows[0]?.id||"";refresh();return;}
+      if(t.hasAttribute("data-binding-add")){touch();const w=draft.workflows.find(w=>w.id===workflowId),node=Object.keys(w.graph)[0];w.bindings.push({source:"prompt",node,input:Object.keys(w.graph[node].inputs)[0]});refresh();return;}
+      if(t.hasAttribute("data-binding-remove")){touch();draft.workflows.find(w=>w.id===workflowId).bindings.splice(Number(t.dataset.bindingRemove),1);refresh();return;}
       if(t.hasAttribute("data-provider-test") || t.hasAttribute("data-provider-models")){
-        t.disabled=true;message("正在连接模型服务…");
-        try {const get=t.hasAttribute("data-provider-models"),result=await U.post(get?"/api/ai/models":"/api/ai/test",profile());if(get){document.getElementById("provider-model-list").innerHTML=result.models.map(n=>`<option value="${esc(n)}"></option>`).join("");message(`读取到 ${result.models.length} 个模型，请在模型 ID 输入框中选择。`);}else message(`连接成功 · ${result.model} · ${result.latencyMs}ms`);}
+        const sent=clone(profile()),view=JSON.stringify(sent);t.disabled=true;message("正在连接模型服务…");
+        try {const get=t.hasAttribute("data-provider-models"),result=await U.post(get?"/api/ai/models":"/api/ai/test",sent);if(section!=="providers"||selected!==sent.id||JSON.stringify(profile())!==view)return;if(get){document.getElementById("provider-model-list").innerHTML=result.models.map(n=>`<option value="${esc(n)}"></option>`).join("");message(`读取到 ${result.models.length} 个模型，请在模型 ID 输入框中选择。`);}else message(`连接成功 · ${result.model} · ${result.latencyMs}ms`);}
         catch(error){message(error.message,true);}finally{t.disabled=false;}return;
       }
       if(t.hasAttribute("data-save-workspace-settings")){
+        if(saving)return;saving=true;
+        const sent=clone({profiles:draft.profiles,defaults:draft.defaults,workflows:draft.workflows,comfyUrl:draft.comfyUrl}),version=editVersion;
         t.disabled=true;message("正在保存…");
-        try {draft=await U.post("/api/ai/config",{profiles:draft.profiles,defaults:draft.defaults,workflows:draft.workflows,comfyUrl:draft.comfyUrl});refresh();message("设置已保存，后续任务将使用新的默认分工。");window.dispatchEvent(new Event("manju-models-changed"));}
-        catch(error){message(error.message,true);}finally{t.disabled=false;}
+        try {const result=await U.post("/api/ai/config",sent);acceptSaved(result,sent,version);message(editVersion===version?"设置已保存，后续任务将使用新的默认分工。":"本次提交已保存；保存期间的新修改仍未保存，请再次保存。 ");window.dispatchEvent(new Event("manju-models-changed"));}
+        catch(error){message(error.message,true);}finally{saving=false;t.disabled=false;const button=document.querySelector?.('[data-save-workspace-settings]');if(button)button.disabled=false;}
       }
     });
   }};

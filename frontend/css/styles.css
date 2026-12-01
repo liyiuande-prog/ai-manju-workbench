@@ -2241,3 +2241,11 @@ input:focus-visible,textarea:focus-visible,select:focus-visible { outline:2px so
 .agent-undo-preview { border:1px solid #d8c9e8; border-radius:9px; padding:12px; margin-top:12px; background:#faf7fe; }
 .agent-undo-preview .form-actions { flex-wrap:wrap; }
 #agent-draft-status { color:#797080; }
+/* Execution details stay beside the request's status, answer or error. */
+.ai-execution-details{margin:10px 0;padding:10px 14px;border:1px solid var(--border-subtle);border-radius:var(--radius-md);background:var(--bg-card);font-size:12px;overflow-wrap:anywhere}
+.ai-execution-details summary{cursor:pointer;color:var(--text-secondary)}
+.ai-execution-details ol{margin:10px 0 0;padding-left:22px;max-height:320px;overflow:auto}
+.ai-execution-details li{padding:5px 0;line-height:1.7}
+.ai-execution-details time{color:var(--text-muted);margin-right:6px;font-variant-numeric:tabular-nums}
+.ai-execution-details code{color:var(--accent-cyan);margin-left:5px}
+.ai-execution-details small{display:block;color:var(--text-secondary)}

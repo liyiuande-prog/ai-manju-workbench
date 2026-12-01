@@ -4,7 +4,7 @@ const fs=require('node:fs');
 const vm=require('node:vm');
 const path=require('node:path');
 
-function fixture({page='script',history=[],session=new Map(),storage=new Map(),episode=null,body='',running={},projectId='project_test'}={}){
+function fixture({page='script',history=[],session=new Map(),storage=new Map(),episode=null,body='',running={},projectId='project_test',timers=false}={}){
   const handlers={},windowHandlers={},elements=new Map(),calls=[];
   let document;
   class Element{
@@ -41,6 +41,7 @@ function fixture({page='script',history=[],session=new Map(),storage=new Map(),e
     sessionStorage:{getItem:k=>session.get(k)||null,setItem:(k,v)=>session.set(k,v)},
     localStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v)},
     addEventListener:(type,fn)=>(windowHandlers[type]??=[]).push(fn)};
+  if(timers){window.setTimeout=()=>1;window.clearTimeout=()=>{};}
   const context={window,document,URL,console};
   vm.createContext(context);vm.runInContext(fs.readFileSync(path.join(__dirname,'../frontend/js/project_agent_ui.js'),'utf8'),context);
   window.MANJU_PROJECT_AGENT.init(engine,ui);
@@ -49,6 +50,25 @@ function fixture({page='script',history=[],session=new Map(),storage=new Map(),e
   return{api:window.MANJU_PROJECT_AGENT,engine,calls,elements,handlers,windowHandlers,document,window,session,storage,ui,click};
 }
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
+
+test('opening a page does not create a floating activity panel or start global log polling',async()=>{
+  const f=fixture({timers:true});await flush();
+  assert.equal(f.elements.has('agent-activity-panel'),false);
+  assert.equal(f.calls.some(c=>c.read?.includes('/api/agent/activity')),false);
+});
+
+test('request progress and tools appear inside the current Agent reply and remain beside its error',async()=>{
+  const f=fixture({page:'episode',timers:true});
+  let rejectRequest;
+  f.ui.api=async url=>url.includes('/api/agent/activity')?{activities:[{requestId:new URL(url,'http://localhost').searchParams.get('requestId'),status:'running',message:'正在读取剧本',events:[{kind:'tool.start',message:'正在读取剧本',tool:'read.script',time:'2026-12-01T10:00:00Z'}]}]}:{model:'test',profiles:[]};
+  f.ui.post=async()=>new Promise((_,reject)=>{rejectRequest=reject;});
+  const pending=f.api.ask('检查本集');await flush();await flush();
+  assert.match(f.elements.get('project-agent-content').innerHTML,/read.script/);
+  assert.equal(f.elements.has('agent-activity-panel'),false);
+  rejectRequest(new Error('AI 服务读取超时'));await pending;
+  const html=f.elements.get('project-agent-content').innerHTML;
+  assert.match(html,/AI 服务读取超时/);assert.match(html,/read.script/);
+});
 
 test('fresh story page offers original creation without making a model request or adding chat',async()=>{
   const f=fixture();await flush();

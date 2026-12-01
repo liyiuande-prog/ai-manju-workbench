@@ -364,10 +364,20 @@ def content_hash(state):
 
 
 def plan(root, store, payload):
+    from . import execution_trace
+    if execution_trace.CURRENT.get() is None:
+        with execution_trace.scope(store, 'Agent 读取项目并规划'):
+            return _plan(root, store, payload)
+    return _plan(root, store, payload)
+
+
+def _plan(root, store, payload):
+    from . import execution_trace
     text = payload.get("input")
     if not isinstance(text, str) or not text.strip() or len(text) > 20000:
         raise ValueError("请填写项目任务（最多20000字）")
     state = store.load()
+    execution_trace.emit('context', '已读取项目状态，正在核对当前页面、目标与已确认要求')
     store._check_revision(state, payload.get("revision"))
     current_page=page_context(state,payload.get('pageContext'))
     previous=None
@@ -399,6 +409,7 @@ def plan(root, store, payload):
     read_turns = 0
     length_retried = False
     for _ in range(10):
+        execution_trace.emit('phase', f'第 {_+1} 轮：分析上下文并规划下一步')
         call_kwargs = {"settings": settings, "max_tokens": 32768}
         if attached_images:
             call_kwargs["images"] = attached_images
@@ -427,6 +438,8 @@ def plan(root, store, payload):
             raise ValueError("单次读取范围过大，请缩小到具体分集或镜头后重试")
         outputs = []
         for action in reads:
+            execution_trace.emit('tool.start', '正在调用只读工具', tool=action['type'])
+            output_start = len(outputs)
             if action['type']=='read.index':
                 outputs.append(agent_context.index(state,action))
             elif action['type']=='read.versions':
@@ -530,9 +543,12 @@ def plan(root, store, payload):
                 if type(start) is not int or type(length) is not int or start < 0 or not 1 <= length <= 30000 or start > len(script):
                     raise ValueError("原文读取范围无效")
                 outputs.append({"start":start, "end":min(start+length, len(script)), "totalCharacters":len(script), "text":script[start:start+length]})
+            execution_trace.emit('tool.complete', '只读工具已返回，继续分析', tool=action['type'], count=len(outputs)-output_start,
+                                 outputCharacters=len(json.dumps(outputs[output_start:],ensure_ascii=False)))
         request += "\n只读工具返回：\n" + json.dumps(outputs, ensure_ascii=False)
         if len(request) > 300000:
             raise ValueError("单次读取内容过多，请缩小镜头范围")
+    execution_trace.emit('validation', '正在校验操作范围、原文依据与修改计划')
     content, actions = result.get("content"), result.get("actions", [])
     if not isinstance(content, str) or not content.strip() or len(content) > 100000:
         raise ValueError("Agent 回答内容无效，请重试")
@@ -559,6 +575,7 @@ def plan(root, store, payload):
               "pageContext":current_page,
               "preview":agent_workflow.preview(state,actions,edit),"previewRevision":state['_revision'],"batch":work,
               "createdAt":datetime.now(timezone.utc).isoformat(), "status":"proposed" if actions else "answered"}
+    record['activity']={**execution_trace.snapshot(), 'status':'complete', 'message':'本次规划已完成'}
     assessment=result.get('directorAssessment')
     if assessment is not None:
         if not isinstance(assessment,dict) or len(json.dumps(assessment,ensure_ascii=False))>16000:raise ValueError('导演说明格式无效或过长')
@@ -603,6 +620,15 @@ def _waiting(root,store,value,queue):
 
 
 def execute(root, store, payload, queue):
+    from . import execution_trace
+    if execution_trace.CURRENT.get() is None:
+        with execution_trace.scope(store, 'Agent 执行已确认操作'):
+            return _execute(root, store, payload, queue)
+    return _execute(root, store, payload, queue)
+
+
+def _execute(root, store, payload, queue):
+    from . import execution_trace
     with store.workspace_lock, store.lock, LOCK:
         id=payload.get('planId')
         value=task_store.read(store,'agent_'+str(id)) or PLANS.get(id)
@@ -637,6 +663,7 @@ def execute(root, store, payload, queue):
         chunks=phases(value['actions']);cursor=value.get('nextPhase',0)
         client_actions=[];applied_actions=[];undo_before=copy.deepcopy(state)
         while cursor<len(chunks):
+            execution_trace.emit('phase', f'执行阶段 {cursor+1}/{len(chunks)}')
             state=store.load();simulated,terminal,edits=validate(state,chunks[cursor])
             if terminal and terminal['type'].startswith('render.') and queue is None:raise ValueError('后台生成队列未启动')
             if terminal and terminal['type'] in ('production.analyze','production.append','production.prepare','production.direction'):ai_service.connection_settings(root)
@@ -646,17 +673,22 @@ def execute(root, store, payload, queue):
             task_store.write(store,'agent_'+id,value)  # Claim before effects; survives restart.
             simulated['_automationActor']=id
             saved=store.save(simulated,background=not edits)
+            for applied in chunks[cursor]:
+                if applied is not terminal:
+                    execution_trace.emit('tool.complete', '已保存内容修改或准备页面操作', tool=applied['type'])
             applied_actions.extend(chunks[cursor])
             effect=None
             try:
                 if terminal:
                     kind=terminal['type']
+                    execution_trace.emit('tool.start', '执行已确认的工具操作', tool=kind)
                     if kind=='render.enqueue':effect=queue.enqueue(state['projectId'],terminal['cardIds'])
                     elif kind=='render.command':effect=queue.command(state['projectId'],terminal['action'],terminal.get('cardId'))
                     elif kind=='production.confirm':production.confirm(store,{'revision':saved['_revision']});effect={'confirmed':True}
                     elif kind=='delivery.start':effect=delivery.start(root,store,{**terminal,'revision':saved['_revision']})
                     else:effect=production.start(root,store,{**terminal,'action':kind.split('.')[1],'revision':saved['_revision'],'agentPlanId':id})
                     effect={'type':kind,**effect};value['effects'].append(effect)
+                    execution_trace.emit('tool.complete', '工具操作已提交；后台任务结果请查看对应任务', tool=kind)
                 cursor+=1;value['nextPhase']=cursor
                 client_actions.extend(a for a in chunks[cursor-1] if a['type'] in ('navigate','export'))
                 value['contentHash']=content_hash(store.load())
@@ -666,6 +698,7 @@ def execute(root, store, payload, queue):
                 value.update(status='proposed')
                 task_store.write(store,'agent_'+id,value)
             except Exception as exc:
+                execution_trace.fail(str(exc) if isinstance(exc,(ValueError,StateConflict)) else '工具执行失败，请核对项目状态')
                 value.update(status='error',message=(str(exc) if isinstance(exc,(ValueError,StateConflict)) else '执行失败，请核对队列与项目状态')+('；前面的项目修改已保存' if edits else ''))
                 break
         if cursor>=len(chunks) and value['status']!='error':value.update(status='complete',message='计划内的操作已完成；已提交的生成任务仍需在队列中查看和审核')
@@ -678,6 +711,7 @@ def execute(root, store, payload, queue):
             if record:record['batch']=copy.deepcopy(work)
         if record:
             record.update(status=value['status'],execution=copy.deepcopy(receipt))
+            record['executionActivity']={**execution_trace.snapshot(), 'status':'error' if value['status'] in ('error','uncertain') else 'complete'}
             if value['status']=='complete' and agent_undo.record(store,id,undo_before,current,value['actions']):record['undoAvailable']=True
         saved=store.save(current,background=True)
         return {**receipt,'state':saved}

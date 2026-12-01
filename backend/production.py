@@ -17,6 +17,7 @@ from . import task_store
 from . import director
 from . import story_sections
 from . import creative_context
+from . import execution_trace
 from .agent_workflow import memory
 from .project_store import StateConflict
 
@@ -36,12 +37,15 @@ def _cached_complete(root,system,text,**kwargs):
     if not store or not id:return ai_service.complete(root,system,text,**kwargs)
     key=hashlib.sha256(json.dumps([system,text,kwargs],ensure_ascii=False,sort_keys=True).encode()).hexdigest()
     cache=task_store.read(store,'checkpoint_'+id) or {'responses':{}}
-    if key in cache['responses']:return cache['responses'][key]
+    if key in cache['responses']:
+        execution_trace.emit('checkpoint.hit', '复用已完成的模型请求检查点')
+        return cache['responses'][key]
     if (task_store.read(store,id) or {}).get('pauseRequested'):raise TaskPaused()
     answer=ai_service.complete(root,system,text,**kwargs)
     if 'JSON' in system.upper():ai_service.parse_json(answer)
     cache['responses'][key]=answer
     task_store.write(store,'checkpoint_'+id,cache)
+    execution_trace.emit('checkpoint.saved', '模型结果已校验并保存检查点')
     if (task_store.read(store,id) or {}).get('pauseRequested'):raise TaskPaused()
     return answer
 GROUPS = ("characters", "scenes", "props")
@@ -68,9 +72,13 @@ def status(store, job_id):
                         store.save(current,background=True)
             except Exception:
                 pass
-        return {k:v for k,v in record.items() if k not in ('payload','root')}
+        result = {k:v for k,v in record.items() if k not in ('payload','root')}
+        if record.get('traceId'):result['activity']=execution_trace.get(store,record['traceId'])
+        return result
     if record["root"] != str(store.root):raise ValueError("任务不属于当前项目")
-    return {k: v for k, v in record.items() if k != "root"}
+    result = {k: v for k, v in record.items() if k != "root"}
+    if record.get('traceId'):result['activity']=execution_trace.get(store,record['traceId'])
+    return result
 
 
 def ensure_idle(state,allow_blocked=False):
@@ -736,12 +744,13 @@ def start(root, store, payload):
         JOBS[job_id] = {"id":job_id, "root":str(store.root), "status":"running", "message":"任务已开始", "action":action}
     task_store.write(store,job_id,{'status':'running','message':'任务已开始','action':action,'payload':{k:v for k,v in payload.items() if k not in ('revision','resumeTaskId')},'pauseRequested':False})
     def progress(message):
+        execution_trace.emit('phase', message)
         record=task_store.read(store,job_id)
         if record.get('pauseRequested'):raise TaskPaused()
         record['message']=message;task_store.write(store,job_id,record)
         with LOCK:
             JOBS[job_id]["message"] = message
-    def work():
+    def run_work():
         TASK_CONTEXT.store=store;TASK_CONTEXT.id=job_id
         try:
             result = copy.deepcopy(state)
@@ -766,9 +775,11 @@ def start(root, store, payload):
                 current=store.load()
                 if (current.get('productionTask') or {}).get('id')==job_id:current['productionTask']=None;store.save(current,background=True)
             with LOCK:JOBS[job_id].update(status='paused',message='已在安全检查点暂停，可继续')
+            execution_trace.emit('task.paused', '已在安全检查点暂停，可继续')
         except Exception as exc:
             # A conflicting tab wins; never replace newer state with the old snapshot.
             error_message=str(exc) if isinstance(exc,(ValueError,StateConflict)) else '分析失败，请检查模型服务后重试'
+            execution_trace.fail(error_message)
             try:
                 record=task_store.read(store,job_id) or {'id':job_id,'action':action,'payload':{k:v for k,v in payload.items() if k not in ('revision','resumeTaskId')}}
                 record.update(status='error',message=error_message);task_store.write(store,job_id,record)
@@ -781,6 +792,15 @@ def start(root, store, payload):
                     current["productionError"] = error_message
                     store.save(current)
             with LOCK:JOBS[job_id].update(status='error',message=error_message)
+        finally:
+            TASK_CONTEXT.store=None;TASK_CONTEXT.id=None
+    def work():
+        title={'analyze':'分析原文与分集','prepare':'生成本集分镜与素材需求','direction':'规划剧情节拍与导演方案','append':'分析追加剧情'}[action]
+        with execution_trace.scope(store,title,job_id=job_id) as trace:
+            record=task_store.read(store,job_id)
+            record['traceId']=trace['id'];task_store.write(store,job_id,record)
+            with LOCK:JOBS[job_id]['traceId']=trace['id']
+            run_work()
     threading.Thread(target=work, daemon=True).start()
     return {"jobId":job_id, "revision":state["_revision"]}
 

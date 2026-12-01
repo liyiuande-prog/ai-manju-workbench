@@ -93,6 +93,59 @@ test('review panel shows the current project and sends the selected version for 
   const call=f.calls.find(c=>c.payload?.action==='review');assert.equal(call.payload.cardId,'a');assert.equal(call.payload.versionUrl,'/media/a.png');assert.equal(call.payload.revision,3);
 });
 
+test('historical review synchronizes status, analysis and notes without current-version impacts',async()=>{
+  const f=fixture();f.state.items.a.versions=[{localUrl:'/media/old.png',review:{status:'needs_redo',note:'Old note'},analysisError:'Old analysis'},
+    {localUrl:'/media/new.png',review:{status:'approved',note:'New note'},analysisError:'New analysis'}];
+  f.state.items.a.activeIndex=1;f.state.items.a.needsReview=true;f.state.items.a.impactReasons=['Current impact only'];
+  await f.context.window.MANJU_STUDIO.show('review','a');
+  for(const fn of f.handlers.change)await fn({target:{id:'studio-version-select',value:'0',dataset:{}}});
+  const html=f.elements.get('studio-content').innerHTML;
+  assert.match(html,/需重做 · 历史版本/);assert.match(html,/Old analysis/);assert.match(html,/Old note/);
+  assert.doesNotMatch(html,/New analysis|Current impact only/);
+  f.elements.get('studio-version-select').value='0';await f.click({studioReview:'approved'});
+  assert.equal(f.calls.find(c=>c.payload?.action==='review').payload.versionUrl,'/media/old.png');
+  assert.equal(f.state.items.a.activeIndex,1);
+});
+
+test('review notes survive switching cards and sections and remain version specific',async()=>{
+  const f=fixture();await f.context.window.MANJU_STUDIO.show('review','a');
+  const note=f.elements.get('studio-review-note');note.value='Unsubmitted review note';note.closest=selector=>selector==='#studio-content'?{}:null;
+  for(const fn of f.handlers.input)await fn({target:note});
+  await f.click({studioInspect:'v1'});await f.click({studioSection:'tasks'});await f.click({studioSection:'review'});await f.click({studioInspect:'a'});
+  assert.match(f.elements.get('studio-content').innerHTML,/Unsubmitted review note/);
+});
+
+test('trim and subtitle input survive section switches without being saved',async()=>{
+  const f=fixture();await f.context.window.MANJU_STUDIO.show('pacing');
+  const trim={dataset:{studioTrim:'v1',versionUrl:'/media/v1.mp4'},querySelector:s=>({value:s==='[name="in"]'?'0.8':'2.6'})};
+  const subs={dataset:{studioSubtitles:'v1',versionUrl:'/media/v1.mp4'},querySelector:()=>({value:'Draft subtitle text'})};
+  for(const form of [trim,subs])for(const fn of f.handlers.input)await fn({target:{closest:selector=>selector==='#studio-content'?{}:form}});
+  await f.click({studioSection:'tasks'});await f.click({studioSection:'pacing'});
+  const html=f.elements.get('studio-content').innerHTML;
+  assert.match(html,/value="0.8"/);assert.match(html,/value="2.6"/);assert.match(html,/Draft subtitle text/);
+  assert.equal(f.calls.filter(c=>c.payload).length,0);
+});
+
+test('failed review keeps the draft and successful review consumes it',async()=>{
+  const f=fixture();await f.context.window.MANJU_STUDIO.show('review','a');
+  const note=f.elements.get('studio-review-note');note.value='Keep until saved';note.closest=s=>s==='#studio-content'?{}:null;
+  for(const fn of f.handlers.input)await fn({target:note});
+  f.ui.post=async()=>{throw new Error('offline');};f.elements.get('studio-version-select').value='0';await f.click({studioReview:'approved'});
+  await f.click({studioInspect:'a'});assert.match(f.elements.get('studio-content').innerHTML,/Keep until saved/);
+  f.ui.post=async()=>({state:f.state,quality:f.quality});f.elements.get('studio-version-select').value='0';await f.click({studioReview:'approved'});
+  assert.doesNotMatch(f.elements.get('studio-content').innerHTML,/Keep until saved/);
+});
+
+test('a successful review cannot clear newer notes typed while the request was pending',async()=>{
+  const f=fixture();await f.context.window.MANJU_STUDIO.show('review','a');
+  const note=f.elements.get('studio-review-note');note.value='Submitted note';note.closest=s=>s==='#studio-content'?{}:null;
+  for(const fn of f.handlers.input)await fn({target:note});
+  let finish;f.ui.post=()=>new Promise(r=>{finish=r;});f.elements.get('studio-version-select').value='0';const saving=f.click({studioReview:'approved'});
+  note.value='Typed later';for(const fn of f.handlers.input)await fn({target:note});
+  finish({state:f.state,quality:f.quality});await saving;
+  assert.match(f.elements.get('studio-content').innerHTML,/Typed later/);
+});
+
 test('episode player advances at the selected trim endpoint',async()=>{
   const f=fixture();f.state.items.v1.versions[0].trim={in:.5,out:3};await f.context.window.MANJU_STUDIO.show('player');
   await f.click({studioPlay:''});const video=f.elements.get('studio-player');assert.equal(video.src,'/media/v1.mp4');assert.equal(video.currentTime,.5);
@@ -109,6 +162,21 @@ test('seam review loops the preceding tail and following opening',async()=>{
 test('roughcut export starts a project-scoped background job with the selected episode',async()=>{
   const f=fixture();await f.context.window.MANJU_STUDIO.show('delivery');await f.click({studioDelivery:'roughcut'});
   const call=f.calls.find(c=>c.p?.includes('/api/delivery/start'));assert.match(call.p,/projectId=project_fixture/);assert.equal(call.payload.episodeId,'ep1');assert.equal(call.payload.revision,3);
+});
+
+test('export shows every returned blocker and escapes its text',async()=>{
+  const f=fixture();await f.context.window.MANJU_STUDIO.show('delivery');
+  f.ui.post=async()=>{const error=new Error('Three shots blocked');error.issues=[{code:'V1',title:'<unsafe>',reason:'Missing'},{code:'V2',title:'Second',reason:'Pending'},{code:'V3',title:'Third',reason:'Bad trim'}];throw error;};
+  await f.click({studioDelivery:'roughcut'});
+  const html=f.elements.get('studio-content').innerHTML;
+  assert.match(html,/V1/);assert.match(html,/V2/);assert.match(html,/V3/);assert.match(html,/&lt;unsafe/);assert.doesNotMatch(html,/<unsafe>/);
+});
+
+test('a reused export gives clear feedback and rapid clicks start only one request',async()=>{
+  const f=fixture();await f.context.window.MANJU_STUDIO.show('delivery');let finish,count=0;
+  f.ui.post=()=>{count++;return new Promise(r=>{finish=r;});};const pending=f.click({studioDelivery:'roughcut'});
+  await f.click({studioDelivery:'roughcut'});assert.equal(count,1);finish({taskId:'delivery_one',reused:true});await pending;
+  assert.match(f.elements.get('studio-feedback').textContent,/已有导出任务/);
 });
 
 test('director panel shows specific conflicts and prepares a scoped Agent task without sending it',async()=>{
@@ -145,6 +213,24 @@ function productionFixture(requestedEpisode=null,setup=()=>{},pageName='storyboa
   f.render=()=>{f.context.window.MANJU_PRODUCTION.render(f.panel,'videos');return f.panel.innerHTML;};
   return f;
 }
+
+test('production start and failure acknowledge their own revisions before another attempt',async()=>{
+  const f=productionFixture('ep1',f=>{f.state.production.episodes[0].prepared=false;},'episode');
+  const accepted=[];
+  f.engine.persistStateNow=async()=>{};
+  f.engine.acceptServerState=s=>accepted.push(s._revision);
+  f.engine.renderMainContent=()=>f.context.window.MANJU_PRODUCTION.render(f.panel,'episode');
+  f.context.document.querySelectorAll=()=>[];f.context.document.body.classList={add(){}};
+  f.context.window.addEventListener=()=>{};f.context.sessionStorage={getItem:()=>null};
+  f.context.window.MANJU_PRODUCTION.connect(f.engine,{...f.ui,heading:()=>'',empty:()=>'',
+    post:async()=>({jobId:'job_local',state:{...f.state,_revision:11}}),
+    api:async()=>({status:'error',message:'本次读取超时',state:{...f.state,_revision:12}})});
+  f.context.window.MANJU_PRODUCTION.init();
+  const target={closest:selector=>selector==='[data-plan-direction]'?{}:null};
+  for(const handler of f.handlers.click||[])await handler({target});
+  assert.deepEqual(accepted,[11,12]);
+  assert.match(f.panel.innerHTML,/本次读取超时/);
+});
 
 test('first video navigation selects the sole episode and preserves it in the URL',()=>{
   const f=productionFixture(null,f=>{f.state.items.a.versions[0].review.status='approved';});

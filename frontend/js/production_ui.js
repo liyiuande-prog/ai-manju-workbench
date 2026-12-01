@@ -3,6 +3,8 @@
   let E, U;
   let busy = false;
   let message = "";
+  let failed=false;
+  let activity=null,alignActivity=null;
   let polling = false;
   let selectedShot = null;
   let selectedTab = "all";
@@ -79,7 +81,8 @@
     const canReanalyze = !(P()?.episodes || []).some(item => item.prepared);
     const backBtn = canReanalyze && page !== "import" ? `<a class="btn-secondary" href="${route("import")}" data-navigate>返回修改时长 / 重新分集</a>` : "";
     const recoverBtn = message && /中断|检查点|暂停/.test(message) ? `<button type="button" class="btn-secondary" data-studio-open="tasks">打开任务恢复</button>` : "";
-    return busy ? `<div class="production-busy" role="status"><span class="thinking-dot"></span><div><strong>AI 正在处理制作内容</strong><p>${U.e(message || "请求已提交，请稍候…")}</p></div></div>` : E.state.productionError ? `<div class="production-error" role="alert"><span>${U.e(E.state.productionError)}</span>${backBtn}</div>` : message ? `<div class="production-message" role="status"><span>${U.e(message)}</span>${recoverBtn}${backBtn}</div>` : "";
+    const details=window.MANJU_PROJECT_AGENT?.activityMarkup?.(activity,{live:busy})||"";
+    return (busy ? `<div class="production-busy" role="status"><span class="thinking-dot"></span><div><strong>AI 正在处理制作内容</strong><p>${U.e(activity?.status==="running"?activity.message:message || "请求已提交，请稍候…")}</p></div></div>` : failed || (!message && E.state.productionError) ? `<div class="production-error" role="alert"><span>${U.e(message||E.state.productionError)}</span>${backBtn}</div>` : message ? `<div class="production-message" role="status"><span>${U.e(message)}</span>${recoverBtn}${backBtn}</div>` : "")+details;
   }
   function renderSource() {
     const source = P()?.source;
@@ -206,6 +209,7 @@
       </div>
       ${hasPrevVideo ? `<input type="text" id="align-frame-instruction" class="align-instruction-input" value="${U.e(alignInstruction)}" placeholder="可选补充要求，如：明确人物视线目标，听到回应后先停手再看向对方…" ${aligning ? "disabled" : ""}>` : ""}
       ${aligning ? `<div class="align-status"><span class="thinking-dot"></span>正在把上一镜真实尾帧发给 AI 审片并重写本镜提示词…</div>` : ""}
+      ${window.MANJU_PROJECT_AGENT?.activityMarkup?.(alignActivity,{live:aligning})||""}
       ${alignError ? `<p class="form-error align-error" role="alert">${U.e(alignError)}</p>` : ""}
       ${proposal ? `<div class="align-preview-box">
         <div class="align-preview-row"><strong>AI 看到的上一镜尾帧：</strong><span>${U.e(proposal.observedPrevLastFrame || "已读取上一镜尾帧")}</span></div>
@@ -222,11 +226,11 @@
   }
   async function runLastFrameAlign(videoId) {
     if (aligning) return;
-    aligning = true; alignError = "";
+    aligning = true; alignError = "";alignActivity=null;
     E.renderMainContent();
     try {
       await E.persistStateNow();
-      const result = await U.post(E.projectApi("/api/shots/align-last-frame"), {cardId: videoId, instruction: alignInstruction});
+      const result = await window.MANJU_PROJECT_AGENT.requestWithActivity(E.projectApi("/api/shots/align-last-frame"), {cardId: videoId, instruction: alignInstruction},a=>{alignActivity=a;E.renderMainContent();});
       alignProposal = result;
       const prev = prevShotFor(videoId);
       if (prev && result.prevLastFrameUrl) {
@@ -272,15 +276,16 @@
   }
   async function operation(action, payload={}) {
     if(busy)return;
-    busy=true;message="正在保存并提交任务…";
+    busy=true;failed=false;activity=null;message="正在保存并提交任务…";
     try {
       await E.persistStateNow();
       const revision=E.revision;
       E.renderMainContent();
       const result=await U.post(E.projectApi(`/api/production/${action}`),{...payload,revision});
+      if(result.state&&E.acceptServerState)E.acceptServerState(result.state);
       if(result.jobId) {message="任务已提交，等待 AI 返回…";await poll(result.jobId,payload.action,payload.episodeId || episodeId);}
       else {window.MANJU_NAVIGATING=true;window.location.assign(route(action==="confirm"?"episodes":"import",episodeId));}
-    }catch(error){busy=false;message=error.message;E.renderMainContent();E.showToast(error.message,"error");}
+    }catch(error){busy=false;failed=true;message=error.message;E.renderMainContent();E.showToast(error.message,"error");}
   }
   async function poll(jobId, action, targetEpisodeId = episodeId) {
     if(polling)return;
@@ -288,7 +293,8 @@
     const tick=async()=>{
       try {
         const data=await U.api(E.projectApi(`/api/production/status?jobId=${encodeURIComponent(jobId)}`));
-        message=data.message;E.renderMainContent();
+        if(data.state&&E.acceptServerState)E.acceptServerState(data.state);
+        activity=data.activity||null;failed=data.status==='error';message=data.message;E.renderMainContent();
         if(data.status==="running"){setTimeout(tick,1500);return;}
         polling=false;busy=false;
         if(data.status==="complete"){
@@ -299,7 +305,7 @@
         E.state.productionTask=null;
         message=data.message || (data.status==="interrupted"?"服务重启中断了任务，可在「制作检查 → 任务与恢复」点击「从检查点继续」":"任务已停止");
         E.renderMainContent();
-      }catch(error){polling=false;busy=false;E.state.productionTask=null;message=error.message;E.renderMainContent();}
+      }catch(error){polling=false;busy=false;failed=true;E.state.productionTask=null;message=error.message;E.renderMainContent();}
     };
     await tick();
   }

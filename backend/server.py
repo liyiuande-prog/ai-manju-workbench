@@ -30,6 +30,7 @@ from . import task_store
 from . import delivery
 from . import style_presets
 from . import story_sections
+from . import execution_trace
 
 
 class ExclusiveHTTPServer(ThreadingHTTPServer):
@@ -237,6 +238,14 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         print(f"[{self.address_string()}] {fmt % args}", flush=True)
 
     def _send_json(self, status: int, payload: object) -> None:
+        if status >= 400 and isinstance(payload, dict):
+            execution_trace.fail(str(payload.get('error') or '请求失败'))
+        current = execution_trace.CURRENT.get()
+        if current and isinstance(payload, dict):
+            if status < 400 and current[1]['status'] == 'running':
+                current[1]['status'] = 'complete'
+                execution_trace.emit('task.complete', '本次处理已完成')
+            payload = {**payload, 'activity': execution_trace.snapshot()}
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -468,18 +477,31 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 self._send_json(500, {"error": f"读取状态失败: {exc}"})
             return
 
+        if path == '/api/agent/activity':
+            try:
+                if not query.get('projectId', [None])[0]:
+                    raise ValueError('请指定项目')
+                request_id = query.get('requestId', [None])[0]
+                self._send_json(200, {'ok': True, 'activities': execution_trace.recent(self._project_store(query), request_id=request_id)})
+            except ValueError as exc:
+                self._send_json(400, {'error': str(exc)})
+            return
+
         if path == '/api/studio/status':
             try:
                 store=self._project_store(query);state=store.load()
                 if not state.get('initialized'):raise ValueError('请先打开项目')
-                jobs=RENDER_QUEUE.jobs(state['projectId']) if RENDER_QUEUE else []
+                jobs=RENDER_QUEUE.jobs(state['projectId'],brief=True) if RENDER_QUEUE else []
                 fields=('id','card_id','kind','status','error','created','updated','node','nodeName','step','steps','progressPct','queuePosition','elapsedSeconds','statusText')
                 tasks=[]
-                for record in task_store.listing(store):
+                for record in task_store.summaries(store,limit=80):
                     id=record['id']
-                    if id.startswith('job_'):tasks.append(production.status(store,id))
-                    elif id.startswith('delivery_'):tasks.append(delivery.status(store,id))
-                    elif id.startswith('agent_plan_'):tasks.append({k:v for k,v in project_agent.task_status(record).items() if k not in ('actions','root')})
+                    if id.startswith('trace_'):continue
+                    if id.startswith('job_'):
+                        if id in production.JOBS or record.get('status')=='running':record=production.status(store,id)
+                    elif id.startswith('delivery_'):record=delivery.task_status(record)
+                    elif id.startswith('agent_plan_'):record=project_agent.task_status(record)
+                    tasks.append(task_store.summary(record))
                 self._send_json(200,{'ok':True,'quality':production_quality.report(state),'jobs':[{k:r.get(k) for k in fields} for r in jobs], 'tasks':tasks[:80]})
             except ValueError as exc:self._send_json(400,{'error':str(exc)})
             except Exception:self._send_json(500,{'error':'无法读取制作状态'})
@@ -544,7 +566,10 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
 
         if path == "/api/production/status":
             try:
-                self._send_json(200, {"ok":True, **production.status(self._project_store(query), query.get("jobId", [""])[0])})
+                store=self._project_store(query)
+                result=production.status(store,query.get('jobId',[''])[0])
+                if result['status']!='running':result['state']=store.load()
+                self._send_json(200, {'ok':True, **result})
             except ValueError as exc:
                 self._send_json(400, {"error":str(exc)})
             return
@@ -571,6 +596,28 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
+        traced = parsed.path.startswith(('/api/agent/', '/api/production/', '/api/ai/', '/api/shots/'))
+        query = parse_qs(parsed.query)
+        origin = self.headers.get('Origin')
+        # Do not create activity records for requests rejected by the origin guard.
+        if traced and query.get('projectId') and (not origin or urlparse(origin).netloc == self.headers.get('Host')):
+            try:
+                store = self._project_store(query)
+            except ValueError:
+                return self._do_POST()
+            titles = {'/api/agent/plan': 'Agent 读取项目并规划', '/api/agent/execute': 'Agent 执行已确认操作',
+                      '/api/production/start': '提交分集制作任务', '/api/shots/align-last-frame': '分析尾帧与镜头衔接'}
+            request_id = query.get('requestId', [None])[0]
+            if request_id and not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', request_id):
+                self._drain_body()
+                self._send_json(400, {'error': '请求标识无效'})
+                return
+            with execution_trace.scope(store, titles.get(parsed.path, '处理项目操作'), request_id=request_id):
+                return self._do_POST()
+        return self._do_POST()
+
+    def _do_POST(self) -> None:
+        parsed = urlparse(self.path)
         path = parsed.path
         query = parse_qs(parsed.query)
         origin=self.headers.get('Origin')
@@ -593,6 +640,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 else:result=project_agent.task_command(DATA_DIR,store,payload,RENDER_QUEUE)
                 self._send_json(200,{'ok':True,**result})
             except StateConflict as exc:self._send_json(409,{'error':str(exc)})
+            except delivery.DeliveryBlocked as exc:self._send_json(400,{'error':str(exc),'issues':exc.issues})
             except ValueError as exc:self._send_json(400,{'error':str(exc)})
             except Exception:self._send_json(500,{'error':'制作操作失败，请检查服务状态'})
             return
@@ -684,6 +732,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 store = self._project_store(query)
                 if path.endswith("start"):
                     result = production.start(DATA_DIR, store, payload)
+                    result['state']=store.load()
                 elif path.endswith("append-episode"):
                     result = production.append_manual_episode(store, payload)
                 else:

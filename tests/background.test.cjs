@@ -13,7 +13,7 @@ function boot(fetchImpl){
   const context={window:{},fetch:fetchImpl,setInterval(fn){timers.push(fn);return timers.length;},clearInterval(id){calls.push({cleared:id});},encodeURIComponent,JSON};
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../frontend/js/background_ui.js'),'utf8'),context);
-  return {engine,calls,timers,api:context.window.MANJU_BACKGROUND};
+  return {engine,calls,timers,window:context.window,api:context.window.MANJU_BACKGROUND};
 }
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 
@@ -46,4 +46,13 @@ test('reconnecting replaces the polling timer',async()=>{
   const f=boot(async()=>({ok:true,json:async()=>({revision:3,projectId:'project_a'})}));
   f.api.connect(f.engine);await flush();f.api.connect(f.engine);await flush();
   assert.equal(f.calls.filter(c=>c.cleared===1).length,1);
+});
+
+test('an in-flight queue poll cannot treat the current production task as another tab edit',async()=>{
+  let resolve;
+  const f=boot(()=>new Promise(r=>{resolve=r;}));
+  f.api.connect(f.engine);
+  f.window.MANJU_PRODUCTION={busy:true};
+  resolve({ok:true,json:async()=>({projectId:'project_a',revision:4,state:{_revision:4,_editRevision:4}})});
+  await flush();assert.equal(f.calls.length,0);
 });

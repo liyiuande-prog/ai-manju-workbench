@@ -36,7 +36,13 @@
   async function api(url, options) {
     const response = await fetch(url, options);
     const data = await response.json();
-    if (!response.ok || data.ok === false) throw new Error(data.error || "请求失败，请检查本地服务");
+    if (!response.ok || data.ok === false) {
+      const error=new Error(data.error || "请求失败，请检查本地服务");
+      error.status=response.status;
+      if(data.activity)error.activity=data.activity;
+      if(Array.isArray(data.issues))error.issues=data.issues;
+      throw error;
+    }
     return data;
   }
   const post = (url, value) => api(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(value)});
